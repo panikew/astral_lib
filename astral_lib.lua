@@ -413,8 +413,10 @@ local function nextZ()
 end
 
 -- flat or rounded fill
+-- every primitive is a no-op once unloaded: Unload can run from a callback in the
+-- middle of a frame, and anything drawn after it would be orphaned on screen
 local function rect(x, y, w, h, c, a, r)
-    if w <= 0 or h <= 0 then return end
+    if Draw.dead or w <= 0 or h <= 0 then return end
     local cl = Draw.clip
     if cl then
         local x2, y2 = min(x + w, cl[3]), min(y + h, cl[4])
@@ -464,7 +466,7 @@ local function rrect(x, y, w, h, c, a, r, corners)
 end
 
 local function circle(x, y, radius, c, a, filled, thick)
-    if radius <= 0 then return end
+    if Draw.dead or radius <= 0 then return end
     local cl = Draw.clip
     if cl and (x - radius < cl[1] or y - radius < cl[2] or x + radius > cl[3] or y + radius > cl[4]) then return end
     local op = (a or 1) * Draw.alpha
@@ -494,6 +496,7 @@ local function circle(x, y, radius, c, a, filled, thick)
 end
 
 local function line(x1, y1, x2, y2, c, a, thick)
+    if Draw.dead then return end
     local cl = Draw.clip
     if cl and (min(x1, x2) < cl[1] or min(y1, y2) < cl[2] or max(x1, x2) > cl[3] or max(y1, y2) > cl[4]) then return end
     local op = (a or 1) * Draw.alpha
@@ -522,6 +525,7 @@ end
 -- generated image; build() returns png, ox, oy, w, h (offset/size relative to x, y).
 -- sw, sh stretch it.
 local function image(key, build, x, y, a, sw, sh)
+    if Draw.dead then return end
     local data = Draw.data[key]
     local meta = Draw.meta[key]
     if not data then
@@ -1223,11 +1227,14 @@ local function chevron(cx, cy, w, h, up, col, a, thick)
     line(cx, cy + hh * s, cx + hw, cy - hh * s, col, a, thick)
 end
 
+-- symmetric plus on whole pixels: both arms share the same thickness and centre
 local function plus(cx, cy, half, thick, col, a)
-    local t = thick * 0.5
-    rect(cx - half, cy - t, half * 2, thick, col, a)
-    rect(cx - t, cy - half, thick, half - t, col, a)
-    rect(cx - t, cy + t, thick, half - t, col, a)
+    cx, cy = snap(cx), snap(cy)
+    half, thick = snap(half), max(1, snap(thick))
+    local t0 = floor(thick / 2)
+    rect(cx - half, cy - t0, half * 2, thick, col, a)
+    rect(cx - t0, cy - half, thick, half - t0, col, a)
+    rect(cx - t0, cy - t0 + thick, thick, half - (thick - t0), col, a)
 end
 
 local function minus(cx, cy, half, thick, col, a)
@@ -1895,7 +1902,7 @@ function W.combo(e, x, y, w)
     local tc = mix(P.text_soft, P.text, q(hot * 0.5))
     textCap(fx + M.frame_text_x, fy + fh * 0.5, preview, "regular", tc, 1, fw - 21 - M.frame_text_x)
     local icx, icy = snap(fx + fw - 11), snap(fy + fh * 0.5)
-    if e.multi then plus(icx - 0.5, icy, 5, 1.5, tc, 1) else chevron(icx, icy + 0.5, 8, 4, false, tc, 1, 1.5) end
+    if e.multi then plus(icx, icy, 5, 2, tc, 1) else chevron(icx, icy + 0.5, 8, 4, false, tc, 1, 1.5) end
     endScope(prev)
     return fy + fh * 0.5
 end
