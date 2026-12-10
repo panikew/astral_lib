@@ -10,6 +10,20 @@
 ]]
 
 local ASSETS = __ASSETS__
+-- running the raw source (placeholder not spliced): pick the assets up from the workspace
+-- (Matcha drops a chunk's return value, so the file is run as an assignment to a global)
+if type(ASSETS) ~= "table" then
+    pcall(function()
+        local src = readfile("astral_assets.lua"):gsub("^%s*return%s+", "_G.__astral_assets = ", 1)
+        loadstring(src)()
+    end)
+    ASSETS = _G.__astral_assets
+    _G.__astral_assets = nil
+    if type(ASSETS) ~= "table" or type(ASSETS.fonts) ~= "table" then
+        warn("[astral] assets missing: load the built astral_lib.lua, or put assets/astral_assets.lua in the workspace")
+        return nil
+    end
+end
 
 local floor, ceil, max, min, abs, sqrt = math.floor, math.ceil, math.max, math.min, math.abs, math.sqrt
 local sin, cos, exp, atan2, pi = math.sin, math.cos, math.exp, math.atan2 or math.atan, math.pi

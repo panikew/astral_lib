@@ -28,6 +28,20 @@ local ASSETS = {
     gear_small = { w = 18, h = 18, data = "000000000000000000000000000000000000000000000034af33000033af3400000000000000001292ffffb20000b2ffff921200000000000093ffffffff5555ffffffff9300000000000023ffffffffffffffffffff230000000000000080ffffffffffffffff8000000000001f2626a6ffffffe5e5ffffffa626261f0000f1ffffffffff78000078fffffffffff10000f2ffffffffe500000000e5fffffffff20000f2ffffffffe500000000e5fffffffff20000f1ffffffffff78000078fffffffffff100001f2626a6ffffffe5e5ffffffa626261f000000000080ffffffffffffffff800000000000000023ffffffffffffffffffff2300000000000093ffffffff5555ffffffff930000000000001292ffffb20000b2ffff9212000000000000000034af33000033af340000000000000000000000000000000000000000000000" },
   },
 }
+-- running the raw source (placeholder not spliced): pick the assets up from the workspace
+-- (Matcha drops a chunk's return value, so the file is run as an assignment to a global)
+if type(ASSETS) ~= "table" then
+    pcall(function()
+        local src = readfile("astral_assets.lua"):gsub("^%s*return%s+", "_G.__astral_assets = ", 1)
+        loadstring(src)()
+    end)
+    ASSETS = _G.__astral_assets
+    _G.__astral_assets = nil
+    if type(ASSETS) ~= "table" or type(ASSETS.fonts) ~= "table" then
+        warn("[astral] assets missing: load the built astral_lib.lua, or put assets/astral_assets.lua in the workspace")
+        return nil
+    end
+end
 
 local floor, ceil, max, min, abs, sqrt = math.floor, math.ceil, math.max, math.min, math.abs, math.sqrt
 local sin, cos, exp, atan2, pi = math.sin, math.cos, math.exp, math.atan2 or math.atan, math.pi

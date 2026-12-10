@@ -31,6 +31,7 @@ $assetsOut = Join-Path $assetsDir 'astral_assets.lua'
 $ws = 'C:\matcha\workspace'
 if (Test-Path $ws) {
     Copy-Item $Out $ws -Force
+    Copy-Item $assetsOut $ws -Force
     $demo = Join-Path $PSScriptRoot 'examples\astral_demo.lua'
     if (Test-Path $demo) { Copy-Item $demo $ws -Force }
     "copied to $ws"
