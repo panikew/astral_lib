@@ -1181,6 +1181,93 @@ local function contains(hay, needle)
     return string.find(string.lower(hay), string.lower(needle), 1, true) ~= nil
 end
 
+-- an item matches by its label, its placeholder, its list rows or anything inside its settings popups
+local Search = {}
+
+function Search.item(e, s)
+    if e.visible == false then return false end
+    if e.name ~= "" and contains(e.name, s) then return true end
+    if e.placeholder and e.placeholder ~= "" and contains(e.placeholder, s) then return true end
+    if e.kind == "list" then
+        for _, opt in ipairs(e.options) do
+            local n = type(opt) == "table" and (opt.Name or opt[1]) or opt
+            if n and contains(tostring(n), s) then return true end
+        end
+    end
+    for _, a in ipairs(e.acc) do
+        if a.items then
+            for _, sub in ipairs(a.items) do
+                if Search.item(sub, s) then return true end
+            end
+        end
+    end
+    return false
+end
+
+function Search.panel(p, s)
+    if p.visible == false then return false end
+    if p.name and contains(p.name, s) then return true end
+    for _, e in ipairs(p.items) do
+        if Search.item(e, s) then return true end
+    end
+    return false
+end
+
+function Search.page(pg, s)
+    if contains(pg.name, s) then return true end
+    for _, p in ipairs(pg.panels) do
+        if Search.panel(p, s) then return true end
+    end
+    return false
+end
+
+function Search.tab(t, s)
+    if contains(t.name, s) then return true end
+    for _, pg in ipairs(t.pages) do
+        if Search.page(pg, s) then return true end
+    end
+    return false
+end
+
+-- verdicts per search text, refreshed twice a second so SetVisible / SetOptions still show up
+Search.cache = { s = nil, at = 0, v = {} }
+function Search.hit(obj, fn)
+    local s = UI.search
+    local t = os.clock()
+    if Search.cache.s ~= s or t - Search.cache.at > 0.5 then
+        Search.cache.s, Search.cache.at, Search.cache.v = s, t, {}
+    end
+    local v = Search.cache.v[obj]
+    if v == nil then
+        v = fn(obj, s)
+        Search.cache.v[obj] = v
+    end
+    return v
+end
+
+-- new search text: if the open page has nothing, jump to the first tab / page that does
+function Search.navigate(win)
+    local s = UI.search
+    if s == "" or #win.tabs == 0 then return end
+    local tab = win.tabs[win.current]
+    if tab then
+        local pg = tab.pages[tab.page] or tab.pages[1]
+        if pg and Search.hit(pg, Search.page) then return end
+        for i, p in ipairs(tab.pages) do
+            if Search.hit(p, Search.page) then tab:SetPage(i) return end
+        end
+    end
+    for ti, t in ipairs(win.tabs) do
+        for pi, p in ipairs(t.pages) do
+            if Search.hit(p, Search.page) then
+                win:SetTab(ti)
+                t:SetPage(pi)
+                return
+            end
+        end
+    end
+end
+
 local function searchScope(label, accessory)
     local dim = false
     if UI.depth > 0 then
@@ -1188,7 +1275,8 @@ local function searchScope(label, accessory)
     elseif accessory then
         dim = UI.dim
     elseif UI.search ~= "" and label then
-        dim = not contains(label, UI.search)
+        local e = UI.row
+        dim = not (UI.panelHit or contains(label, UI.search) or (e and Search.hit(e, Search.item)))
         UI.dim = dim
     else
         UI.dim = false
@@ -1968,10 +2056,13 @@ function W.buttonrow(e, x, y, w)
 end
 
 -- text field (ImGui InputTextWithHint styled by ui::InputText)
-local function textField(e, x, y, w, h, value, hint, bg)
-    local focused = UI.focus and UI.focus.item == e
+-- `owns` says whether the current focus belongs to this field (the footer search keys it to the window)
+local function textField(e, x, y, w, h, value, hint, bg, owns)
+    local focused = UI.focus ~= nil and (UI.focus.item == e or (owns ~= nil and owns(UI.focus)))
     local hov, _, pressed = behavior(e, x, y, w, h)
-    if pressed then UI.focus = { kind = "text", item = e } focused = true end
+    if pressed then
+        if owns then focused = true else UI.focus = { kind = "text", item = e } focused = true end
+    end
     local col = bg or (focused and P.frame_active or (hov and P.frame_hover or P.frame))
     rect(x, y, w, h, col, 1, M.frame_rounding)
     local tx = x + M.frame_text_x
@@ -2082,7 +2173,10 @@ drawItem = function(e, x, y, w)
     local fn = W[e.kind]
     if not fn then return y end
     e._frame = Draw.frame
+    local prevRow = UI.row
+    UI.row = e
     local cy = fn(e, x, y, w) or (y + itemHeight(e) * 0.5)
+    UI.row = prevRow
     if #e.acc > 0 then
         UI.dim = UI.dim -- accessories inherit the row's search verdict
         drawAccessories(e, x + w - M.accessory_inset + (UI.accRight or 0), cy)
@@ -2462,10 +2556,14 @@ end
 local function drawPanel(win, p, x, y, w, bodyH, contentH)
     local header = p.name and M.panel_header_h or 0
     local r = M.panel_rounding
+    local searching = UI.search ~= ""
+    -- a panel whose title matches keeps all its rows lit; one with no match dims its title too
+    UI.panelHit = searching and p.name ~= nil and contains(p.name, UI.search)
     if header > 0 then
         rrect(x, y, w, header, P.card, 1, r, "top")
         local tw = textWidth(p.name, "header")
-        textCap(x + (w - tw) * 0.5, y + header * 0.5, p.name, "header", P.text, 1)
+        local ta = (searching and not Search.hit(p, Search.panel)) and 0.26 or 1
+        textCap(x + (w - tw) * 0.5, y + header * 0.5, p.name, "header", P.text, ta)
     end
     local by = y + header
     rrect(x, by, w, bodyH, P.panel, 1, r, header > 0 and "bottom" or nil)
@@ -2489,6 +2587,7 @@ local function drawPanel(win, p, x, y, w, bodyH, contentH)
     if save then cl = { max(cl[1], save[1]), max(cl[2], save[2]), min(cl[3], save[3]), min(cl[4], save[4]) } end
     Draw.clip = cl
     drawItems(p.items, x + M.panel_pad_x, by + M.panel_pad_y - snap(p.scroll), w - M.panel_pad_x * 2)
+    UI.panelHit = false
     Draw.clip = save
     if maxScroll > 0.5 then scrollThumb(x, by, w, bodyH, p.scroll, maxScroll) end
     return by + bodyH
@@ -2707,6 +2806,7 @@ function Window:drawTitle(x, y, w)
         local hot = anim(t.hit, "hot", hov and 1 or 0, 18, 0)
         local sel = anim(t.hit, "sel", self.current == i and 1 or 0, 14, self.current == i and 1 or 0)
         local a = lerp(lerp(0.72, 0.9, hot), 1, sel)
+        if UI.search ~= "" and not Search.hit(t, Search.tab) then a = a * 0.3 end
         local icy = snap(cy) - 1
         icon(t.icon, tcx, icy + 2, 0x000000, 0.07)
         icon(t.icon, tcx, icy + 1, 0x000000, 0.13)
@@ -2754,7 +2854,11 @@ function Window:drawFooter(x, y, w, h)
         local pa = Draw.alpha
         Draw.alpha = pa * e
         self.searchField = self.searchField or {}
-        local focused = textField(self.searchField, right - sw, snap(cy - sh * 0.5), sw, sh, UI.search, "Search", P.panel)
+        if not self.searchOwns then
+            local win = self
+            self.searchOwns = function(f) return f.kind == "search" and f.item == win end
+        end
+        local focused = textField(self.searchField, right - sw, snap(cy - sh * 0.5), sw, sh, UI.search, "Search", P.panel, self.searchOwns)
         if focused and not (UI.focus and UI.focus.kind == "search") then UI.focus = { kind = "search", item = self } end
         Draw.alpha = pa
     end
@@ -2840,6 +2944,13 @@ end
 
 function Window:SetOpen(v) self.open = v and true or false if not self.open then closeFrom(1) UI.focus = nil end end
 function Window:Toggle() self:SetOpen(not self.open) end
+function Window:SetSearch(s)
+    s = tostring(s or "")
+    UI.search = s
+    self.searchOpen = s ~= ""
+    if s ~= "" then self.searchT = 1 end
+end
+function Window:GetSearch() return UI.search end
 function Window:IsOpen() return self.open end
 function Window:SetKey(k) self.key = toVk(k) end
 function Window:SetUser(name, plan) if name then self.user = tostring(name) end if plan then self.plan = tostring(plan) end end
@@ -3168,6 +3279,12 @@ local function frameStep()
         UI.focus = { kind = "search", item = win }
     end
     handleKeys()
+    if UI.search ~= UI.lastSearch then
+        UI.lastSearch = UI.search
+        for _, w in ipairs(Library.Windows) do
+            if w.searchOpen then Search.navigate(w) end
+        end
+    end
     processBinds()
     if Library.FreeMouse then freeMouseSync(menuOpen) end
 
