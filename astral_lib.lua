@@ -3189,9 +3189,12 @@ end
 local BL = { x = 24, y = 220 }
 local function drawBindsList()
     local shown = {}
-    for _, b in ipairs(Binds) do if b.show and b.item.visible ~= false then shown[#shown + 1] = b end end
     local win = Library.Windows[1]
     local menuOpen = win and win.open
+    -- menu open: every bind; menu closed: only the ones doing something right now
+    for _, b in ipairs(Binds) do
+        if b.show and b.item.visible ~= false and (menuOpen or b.active) then shown[#shown + 1] = b end
+    end
     -- empty list: only while the menu is open, as a hint and so it can be placed
     if #shown == 0 and not menuOpen then return end
     local w, head, row = 210, 26, 22
