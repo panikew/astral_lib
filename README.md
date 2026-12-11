@@ -54,7 +54,11 @@ print(Astral.Flags["Legit.Aimbot.General.Enabled"])
 ```
 
 `examples/astral_demo.lua` builds a full menu (Legit, Rage, Visuals, Skins, Misc, Configs,
-Scripts) and is the quickest tour of the API.
+Scripts) and is the quickest tour of the API. Run it straight from GitHub:
+
+```lua
+loadstring(httpget("https://raw.githubusercontent.com/panikew/astral_lib/main/examples/astral_demo.lua"))()
+```
 
 ### Structure
 

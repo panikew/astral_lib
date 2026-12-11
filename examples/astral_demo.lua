@@ -1,5 +1,9 @@
 -- astral_lib demo
-local src = readfile("astral_lib.lua")
+-- local build first (workspace/astral_lib.lua), otherwise the copy on GitHub
+local ok, src = pcall(readfile, "astral_lib.lua")
+if not ok or type(src) ~= "string" or src == "" then
+    src = httpget("https://raw.githubusercontent.com/panikew/astral_lib/main/astral_lib.lua")
+end
 local fn, err = loadstring(src)
 if not fn then error("astral_lib: " .. tostring(err)) end
 fn()
