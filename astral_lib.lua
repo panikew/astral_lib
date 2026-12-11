@@ -1464,6 +1464,9 @@ function Item:Set(v, silent)
         return
     elseif k == "textbox" then
         v = tostring(v or "")
+    elseif k == "keybind" then
+        v = toVk(v)
+        if v == 0 and not self.allowNone then return end
     elseif k == "list" then
         if type(v) == "number" then v = self.options[v] end
     end
@@ -1635,6 +1638,18 @@ function Container:List(o)
     register(e, o.Flag or false)
     return add(self, e)
 end
+
+-- label + key chip; click the chip, press a key. Escape cancels, Backspace clears (unless AllowNone = false)
+function Container:Keybind(o)
+    o = type(o) == "string" and { Name = o } or (o or {})
+    local e = newItem("keybind", self, o)
+    e.value = toVk(o.Default or 0)
+    e.allowNone = o.AllowNone ~= false
+    register(e, o.Flag)
+    setFlag(e)
+    return add(self, e)
+end
+Container.KeyPicker = Container.Keybind
 
 function Container:Separator()
     local e = newItem("separator", self, {})
@@ -2184,6 +2199,39 @@ function W.keybutton(e, x, y, w)
     local tw = textWidth(s, "bold")
     textCap(x + w * 0.5 - tw * 0.5, y + h * 0.5, s, "bold", mix(P.text_soft, P.text, q(max(hot, listen))), 1)
     return y + h * 0.5
+end
+
+-- label on the left, key chip on the right
+function W.keybind(e, x, y, w)
+    local rowH = M.row_h
+    local cy = y + rowH * 0.5
+    local listening = UI.focus and UI.focus.kind == "bindkey" and UI.focus.item == e
+    local s = listening and "..." or keyName(e.value)
+    local cw = max(52, snap(textWidth(s, "regular") + 18))
+    local cx = x + w - cw
+    local hov, held, pressed = behavior(e, cx, y, cw, rowH)
+    if pressed and not listening then
+        UI.focus = { kind = "bindkey", item = e, frame = Draw.frame }
+        listening = true
+        s = "..."
+    end
+    setTip(e, e.tooltip, x, y, w, rowH)
+    local listen = anim(e, "listen", listening and 1 or 0, 16, 0)
+    local hot = anim(e, "hot", (hov or held) and 1 or 0, 18, 0)
+    local prev = searchScope(e.name)
+    if e.name ~= "" then
+        textCap(x, cy, e.name, "regular", mix(P.text_soft, P.text, q(max(hot, listen) * 0.5)), 1, cx - x - 8)
+    end
+    local r = M.frame_rounding
+    rect(cx, y, cw, rowH, mix(P.frame, P.frame_hover, q(hot)), 1, r)
+    if listen > 0.01 then
+        glow(cx, y, cw, rowH, r, P.accent, 0.3 * listen, 8)
+        gradRect(cx, y, cw, rowH, r, P.accent_top, P.accent_bottom, "v", listen)
+    end
+    local tw = textWidth(s, "regular")
+    textCap(snap(cx + (cw - tw) * 0.5), cy, s, "regular", mix(P.text_soft, P.text, q(max(hot, listen))), 1)
+    endScope(prev)
+    return cy
 end
 
 -- one item at (x, y) with content width w; returns the accessory line's centre y
@@ -3219,9 +3267,13 @@ local function handleKeys()
     Library.Capturing = f ~= nil
     if f and f.kind == "bindkey" then
         if f.frame == Draw.frame then return end
+        local target = f.item
+        local function assign(vk)
+            if target.kind == "keybind" then target:Set(vk) else target.draft.key = vk end
+        end
         if keyPress(0x1B) then UI.focus = nil return end
         if keyPress(0x08) or keyPress(0x2E) then
-            f.item.draft.key = 0
+            assign(0)
             UI.focus = nil
             return
         end
@@ -3230,7 +3282,7 @@ local function handleKeys()
                 if keyDown(vk) then
                     local st = I.keys[vk]
                     if not (st and st.d) then
-                        f.item.draft.key = vk
+                        assign(vk)
                         UI.focus = nil
                         keyPress(vk)
                         return
@@ -3334,6 +3386,10 @@ local function frameStep()
     end
     -- any click drops text focus; the clicked field takes it back while drawing
     if I.m1p and UI.focus and (UI.focus.kind == "text" or UI.focus.kind == "search") then
+        UI.focus = nil
+    end
+    -- a click while a keybind row listens cancels it (mouse 1 is never captured as a key)
+    if I.m1p and UI.focus and UI.focus.kind == "bindkey" and UI.focus.item.kind == "keybind" and UI.focus.frame ~= Draw.frame then
         UI.focus = nil
     end
     -- the tooltip target is re-picked while drawing

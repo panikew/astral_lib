@@ -118,6 +118,8 @@ end
 accent:OnChanged(applyAccent)
 custom:OnChanged(function(c) accentStart = math.floor(c.R * 255 + 0.5) * 65536 + math.floor(c.G * 255 + 0.5) * 256 + math.floor(c.B * 255 + 0.5) applyAccent() end)
 customEnd:OnChanged(function(c) accentEnd = math.floor(c.R * 255 + 0.5) * 65536 + math.floor(c.G * 255 + 0.5) * 256 + math.floor(c.B * 255 + 0.5) applyAccent() end)
+m2:Keybind({ Name = "Menu key", Default = "Insert", AllowNone = false, Tooltip = "Key that opens and closes the menu.",
+    Callback = function(vk) win:SetKey(vk) end })
 m2:Button({ Name = "Unload", Callback = function() Astral:Unload() end })
 
 -- Configs -------------------------------------------------------------------
