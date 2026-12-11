@@ -697,11 +697,19 @@ local function glowAlpha(d, size)
     return (1 - d / size) ^ 1.55
 end
 
-local function glowPiece(vw, vh, rx, ry, rw, rh, r, size, col, x0, y0, pw, ph)
+-- the shadow is hollow where the casting rect sits (rect = shadow rect moved back by ox, oy),
+-- so an offset shadow still hugs the rect instead of leaving a lit strip under it
+local function glowPiece(vw, vh, rx, ry, rw, rh, r, size, col, x0, y0, pw, ph, ox, oy)
     return function()
         return pngFrom(pw, ph, function(x, y)
-            local d = sdRound(x0 + x + 0.5 - rx, y0 + y + 0.5 - ry, rw, rh, r)
-            local a = glowAlpha(d, size)
+            local px, py = x0 + x + 0.5 - rx, y0 + y + 0.5 - ry
+            local d = sdRound(px, py, rw, rh, r)
+            local a
+            if d < 0 then
+                a = sdRound(px + ox, py + oy, rw, rh, r) < -1 and 0 or 1
+            else
+                a = glowAlpha(d, size)
+            end
             if a <= 0 then return 0, 0 end
             return col, a
         end), 0, 0, pw, ph
@@ -710,15 +718,17 @@ end
 
 local function glow(x, y, w, h, r, col, a, size, ox, oy)
     if a <= 0.004 or size <= 0 or w <= 0 or h <= 0 then return end
-    x, y = x + (ox or 0), y + (oy or 0)
+    ox, oy = ox or 0, oy or 0
+    x, y = x + ox, y + oy
     r = min(r, w * 0.5, h * 0.5)
     local ix0, iy0 = floor(x - size), floor(y - size)
     local ix1, iy1 = ceil(x + w + size), ceil(y + h + size)
     local gw, gh = ix1 - ix0, iy1 - iy0
     local lx, ly = x - ix0, y - iy0             -- rect offset inside the image
     local mx, my = ix1 - (x + w), iy1 - (y + h) -- right / bottom margins
-    local cx = ceil(max(lx, mx) + r)
-    local cy = ceil(max(ly, my) + r)
+    -- slices reach past the offset so the skipped centre stays under the casting rect
+    local cx = ceil(max(lx, mx) + r + abs(ox))
+    local cy = ceil(max(ly, my) + r + abs(oy))
     local sliceX, sliceY = gw >= 2 * cx + 2, gh >= 2 * cy + 2
     -- virtual image: the same margins around a rect just big enough for the slices
     local vw = sliceX and (2 * cx + 1) or gw
@@ -726,12 +736,12 @@ local function glow(x, y, w, h, r, col, a, size, ox, oy)
     local rw, rh = vw - lx - mx, vh - ly - my
     local cols = sliceX and { { 0, cx, ix0, cx }, { cx, 1, ix0 + cx, gw - 2 * cx }, { cx + 1, cx, ix1 - cx, cx } } or { { 0, gw, ix0, gw } }
     local rows = sliceY and { { 0, cy, iy0, cy }, { cy, 1, iy0 + cy, gh - 2 * cy }, { cy + 1, cy, iy1 - cy, cy } } or { { 0, gh, iy0, gh } }
-    local base = sfmt("gl\0%g\0%g\0%g\0%g\0%g\0%g\0%g\0%g\0%d\0", lx, ly, mx, my, r, size, sliceX and 0 or w, sliceY and 0 or h, col)
+    local base = sfmt("gl\0%g\0%g\0%g\0%g\0%g\0%g\0%g\0%g\0%d\0%g\0%g\0", lx, ly, mx, my, r, size, sliceX and 0 or w, sliceY and 0 or h, col, ox, oy)
     for ri, rw_ in ipairs(rows) do
         for ci, cw in ipairs(cols) do
             if not (sliceX and sliceY and ri == 2 and ci == 2) then
                 local key = base .. ci .. "," .. ri
-                image(key, glowPiece(vw, vh, lx, ly, rw, rh, r, size, col, cw[1], rw_[1], cw[2], rw_[2]),
+                image(key, glowPiece(vw, vh, lx, ly, rw, rh, r, size, col, cw[1], rw_[1], cw[2], rw_[2], ox, oy),
                     cw[3], rw_[3], a, cw[4], rw_[4])
             end
         end
