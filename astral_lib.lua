@@ -3190,18 +3190,23 @@ local BL = { x = 24, y = 220 }
 local function drawBindsList()
     local shown = {}
     for _, b in ipairs(Binds) do if b.show and b.item.visible ~= false then shown[#shown + 1] = b end end
-    if #shown == 0 then return end
-    local w, head, row = 190, 26, 22
-    local h = head + row * #shown + 6
+    local win = Library.Windows[1]
+    local menuOpen = win and win.open
+    -- empty list: only while the menu is open, as a hint and so it can be placed
+    if #shown == 0 and not menuOpen then return end
+    local w, head, row = 210, 26, 22
+    local h = head + row * max(#shown, 1) + 6
     local x, y = BL.x, BL.y
     local r = M.window_rounding
     glow(x, y, w, h, r, 0x000000, 0.3, 14, 0, 4)
     rect(x, y, w, h, P.panel, 1, r)
     gradRect(x, y, w, head, r, P.title_left, P.title_right, "h", 1, "top")
     textCap(x + 10, y + head * 0.5, "Binds", "bold", P.text, 1)
+    if #shown == 0 then
+        textCap(x + 10, y + head + 3 + row * 0.5, "Right-click an option", "regular", P.text_dim, 1, w - 20)
+    end
     -- draggable by its header while the menu is open
-    local win = Library.Windows[1]
-    if win and win.open then
+    if menuOpen then
         BL.h = BL.h or {}
         local _, held = behavior(BL.h, x, y, w, head, true)
         if held then
@@ -3215,8 +3220,9 @@ local function drawBindsList()
     local modes = { Hold = "hold", Toggle = "toggle", Always = "always" }
     for _, b in ipairs(shown) do
         local label = b.item.name ~= "" and b.item.name or b.item.kind
-        textCap(x + 10, ry + row * 0.5, label, "regular", b.active and P.text or P.text_dim, 1, w - 70)
         local m = "[" .. (modes[b.mode] or "hold") .. "]"
+        if b.mode ~= "Always" then m = keyName(b.key) .. " " .. m end
+        textCap(x + 10, ry + row * 0.5, label, "regular", b.active and P.text or P.text_dim, 1, w - 30 - textWidth(m, "regular"))
         local mw = textWidth(m, "regular")
         textCap(x + w - 10 - mw, ry + row * 0.5, m, "regular", b.active and P.accent or P.text_dim, 1)
         ry = ry + row
