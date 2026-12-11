@@ -834,8 +834,9 @@ local function inRect(x, y, w, h) return I.mx >= x and I.mx < x + w and I.my >= 
 -- (x0.79). While a scroll area is hovered the zoom change is read as wheel steps,
 -- and once the wheel rests the same steps are sent back with mousescroll so the
 -- camera ends where it was. Doesn't work in first person or at max zoom.
-local WHEEL_STEP = 0.231
-local WH = { prev = nil, res = 0, pend = 0, lastAt = 0, mute = 0, head = nil, headAt = -1 }
+
+local WH = { prev = nil, res = 0, pend = 0, lastAt = 0, mute = 0, head = nil, headAt = -1,
+    STEP = 0.231, HIT = 0.231 * 0.6, LEAK = 0.25, UNDO_AFTER = 0.8, MUTE = 0.35 }
 
 local function camZoom()
     local cam = workspace.CurrentCamera
@@ -853,20 +854,20 @@ local function camZoom()
     return ok and d or nil
 end
 
-local WHEEL_HIT, WHEEL_LEAK = WHEEL_STEP * 0.6, 0.25
-local WHEEL_UNDO_AFTER, WHEEL_MUTE = 0.8, 0.35
+
+
 
 local function wheelRestore()
     local steps = WH.pend
     WH.pend, WH.res = 0, 0
     if steps ~= 0 and mousescroll then
         pcall(mousescroll, -steps)
-        WH.mute = WHEEL_MUTE
+        WH.mute = WH.MUTE
     end
 end
 
 local function wheelSteps(dt)
-    if WH.pend ~= 0 and now() - WH.lastAt > WHEEL_UNDO_AFTER then wheelRestore() end
+    if WH.pend ~= 0 and now() - WH.lastAt > WH.UNDO_AFTER then wheelRestore() end
     local d = camZoom()
     if not d or d < 1.5 then WH.prev = nil return 0 end
     local prev = WH.prev
@@ -875,12 +876,12 @@ local function wheelSteps(dt)
     if not prev then return 0 end
     local r = math.log(d / prev)
     if abs(r) > 0.7 then WH.res = 0 return 0 end
-    local res = WH.res * exp(-dt / WHEEL_LEAK) + r
+    local res = WH.res * exp(-dt / WH.LEAK) + r
     local n = 0
-    if res <= -WHEEL_HIT then
-        n, res = 1, res + WHEEL_STEP
-    elseif res >= WHEEL_HIT then
-        n, res = -1, res - WHEEL_STEP
+    if res <= -WH.HIT then
+        n, res = 1, res + WH.STEP
+    elseif res >= WH.HIT then
+        n, res = -1, res - WH.STEP
     end
     WH.res = res
     if n ~= 0 then
@@ -1369,7 +1370,18 @@ function Item:SetText(s) self.name = tostring(s) end
 function Item:OnChanged(fn) self.listeners = self.listeners or {} self.listeners[#self.listeners + 1] = fn return self end
 function Item:Get() return self.value end
 
+-- per-choice values for pages with Choices (weapon groups): each choice keeps its own copy of every item
+local Choice = {}
+
+function Choice.copy(v)
+    if type(v) ~= "table" then return v end
+    local t = {}
+    for k, x in pairs(v) do t[k] = Choice.copy(x) end
+    return t
+end
+
 local function register(e, flag)
+    e.initial = Choice.copy(e.value)
     if flag == false then return end
     if not flag then
         local parts = {}
@@ -2482,6 +2494,106 @@ function Window:Tab(o)
     return t
 end
 
+-- every value-carrying item of a page: panel rows, their colour pickers and settings popups
+function Choice.items(pg)
+    local out = {}
+    local function walk(list)
+        for _, e in ipairs(list) do
+            if e.flag and e.value ~= nil and e.kind ~= "list" then out[#out + 1] = e end
+            for _, a in ipairs(e.acc) do
+                if a.flag and a.value ~= nil then out[#out + 1] = a end
+                if a.items then walk(a.items) end
+            end
+        end
+    end
+    for _, p in ipairs(pg.panels) do walk(p.items) end
+    return out
+end
+
+function Choice.store(pg, choice)
+    if choice == nil then return end
+    local set = {}
+    for _, e in ipairs(Choice.items(pg)) do set[e] = Choice.copy(e.value) end
+    pg.sets[choice] = set
+end
+
+function Choice.load(pg, choice)
+    local set = pg.sets[choice]
+    for _, e in ipairs(Choice.items(pg)) do
+        local v
+        if set and set[e] ~= nil then v = set[e] else v = e.initial end
+        e.value = Choice.copy(v)
+        setFlag(e)
+    end
+end
+
+-- switch the page's live values from the old choice to the new one
+function Choice.switch(pg, choice)
+    if pg.active == choice then return end
+    Choice.store(pg, pg.active)
+    pg.active = choice
+    Choice.load(pg, choice)
+end
+
+-- value of an item for a given choice, without switching
+function Choice.valueFor(e, choice)
+    local pg = Choice.pageOf(e)
+    if not pg or choice == nil or choice == pg.active then return e.value end
+    local set = pg.sets[choice]
+    if set and set[e] ~= nil then return set[e] end
+    return e.initial
+end
+
+function Choice.pageOf(e)
+    -- colour pickers and popups point at their row (owner), popup rows at the popup (parent), rows at the panel
+    local p, n = e, 0
+    while p and not p.page and n < 16 do p = p.owner or p.parent n = n + 1 end
+    local pg = p and p.page
+    return pg and pg.choice and not pg.shared and pg or nil
+end
+
+function Choice.pages()
+    local out = {}
+    for _, w in ipairs(Library.Windows) do
+        for _, t in ipairs(w.tabs) do
+            for _, pg in ipairs(t.pages) do
+                if pg.choice and not pg.shared then out[#out + 1] = pg end
+            end
+        end
+    end
+    return out
+end
+
+-- item:GetFor("Snipers") reads that choice's value without switching the page
+function Item:GetFor(choice)
+    local v = Choice.valueFor(self, choice)
+    if v == self.value then return self:Get() end
+    local live = self.value
+    self.value = v
+    local r = table.pack(pcall(self.Get, self))
+    self.value = live
+    if not r[1] then return nil end
+    return table.unpack(r, 2, r.n)
+end
+
+-- item:SetFor("Snipers", value) writes another choice's value (the live one if it is active)
+function Item:SetFor(choice, v)
+    local pg = Choice.pageOf(self)
+    if not pg or choice == pg.active then return self:Set(v) end
+    local live = self.value
+    self.value = Choice.copy(live) -- colour Set edits its table in place
+    self:Set(v, true)
+    local set = pg.sets[choice]
+    if not set then
+        set = {}
+        for _, e in ipairs(Choice.items(pg)) do set[e] = Choice.copy(e.initial) end
+        pg.sets[choice] = set
+    end
+    set[self] = Choice.copy(self.value)
+    self.value = live
+    setFlag(self)
+end
+
 -- a page is one entry of the tab's card combo; Choices adds a second combo on the right
 function Tab:Page(o)
     o = type(o) == "string" and { Name = o } or (o or {})
@@ -2490,13 +2602,22 @@ function Tab:Page(o)
         parent = { name = self.name },
     }, Page)
     if o.Choices then
-        local c = newItem("combo", pg, { Name = "", Callback = o.ChoiceCallback, Flag = o.ChoiceFlag })
+        local userCb = o.ChoiceCallback
+        -- values swap before the user's callback runs, so it already sees the new choice's values
+        local c = newItem("combo", pg, { Name = "", Flag = o.ChoiceFlag, Callback = function(v)
+            Choice.switch(pg, v)
+            if userCb then userCb(v) end
+        end })
         c.options = o.Choices
         c.value = o.ChoiceDefault or o.Choices[1]
         c.card = true
         register(c, o.ChoiceFlag or (self.name .. "." .. pg.name .. ".choice"))
         setFlag(c)
         pg.choice = c
+        pg.sets = {}
+        pg.active = c.value
+        -- Shared = true keeps one set of values for every choice (the old behaviour)
+        if o.Shared then pg.shared = true c.callback = userCb end
     end
     self.pages[#self.pages + 1] = pg
     return pg
@@ -3150,6 +3271,26 @@ function Library:GetConfig()
         end
     end
     out.accent = { preset = self.Accent, start = self.AccentStart and sfmt("%06X", self.AccentStart), finish = self.AccentEnd and sfmt("%06X", self.AccentEnd) }
+    -- the live choice is already in values; the others go per choice
+    out.choices = {}
+    for _, pg in ipairs(Choice.pages()) do
+        local sets = {}
+        for choice, set in pairs(pg.sets) do
+            if choice ~= pg.active then
+                local enc = {}
+                for e, v in pairs(set) do
+                    if e.flag then
+                        local live = e.value
+                        e.value = v
+                        enc[e.flag] = encodeValue(e)
+                        e.value = live
+                    end
+                end
+                sets[choice] = enc
+            end
+        end
+        out.choices[pg.choice.flag] = { active = pg.active, sets = sets }
+    end
     return out
 end
 
@@ -3157,9 +3298,24 @@ function Library:ApplyConfig(cfg)
     if type(cfg) ~= "table" then return false end
     for _, b in ipairs(Binds) do applyBind(b, false) end
     for i = #Binds, 1, -1 do Binds[i] = nil end
+    -- pages with choices jump to the saved choice first, so values land on it
+    local choiceCfg = type(cfg.choices) == "table" and cfg.choices or {}
+    local choiceFlags = {}
+    for _, pg in ipairs(Choice.pages()) do
+        local c = pg.choice
+        choiceFlags[c.flag] = true
+        local saved = choiceCfg[c.flag]
+        local active = (type(saved) == "table" and saved.active) or (cfg.values and cfg.values[c.flag])
+        if active ~= nil and table.find(c.options, active) then
+            Choice.switch(pg, active)
+            c.value = active
+            setFlag(c)
+        end
+        if type(saved) == "table" then pg.sets = {} end
+    end
     for flag, v in pairs(cfg.values or {}) do
         local e = self.Items[flag]
-        if e then
+        if e and not choiceFlags[flag] then
             if e.kind == "color" and type(v) == "table" then
                 e:Set({ c = tonumber(v.c, 16) or e.value.c, a = v.a, rainbow = v.rainbow, pulse = v.pulse })
             else
@@ -3171,6 +3327,35 @@ function Library:ApplyConfig(cfg)
         local e = self.Items[b.flag]
         if e then
             Binds[#Binds + 1] = { item = e, key = b.key or 0, mode = b.mode or "Hold", show = b.show ~= false, value = b.value or 1, active = false, latched = false }
+        end
+    end
+    -- the other choices: decode each saved value through Set on a scratch copy
+    for _, pg in ipairs(Choice.pages()) do
+        local saved = choiceCfg[pg.choice.flag]
+        if type(saved) == "table" and type(saved.sets) == "table" then
+            for choice, enc in pairs(saved.sets) do
+                if choice ~= pg.active and table.find(pg.choice.options, choice) and type(enc) == "table" then
+                    local set = {}
+                    for _, e in ipairs(Choice.items(pg)) do
+                        local v = e.flag and enc[e.flag]
+                        if v ~= nil then
+                            local live = e.value
+                            e.value = Choice.copy(live)
+                            if e.kind == "color" and type(v) == "table" then
+                                pcall(e.Set, e, { c = tonumber(v.c, 16) or e.value.c, a = v.a, rainbow = v.rainbow, pulse = v.pulse }, true)
+                            else
+                                pcall(e.Set, e, v, true)
+                            end
+                            set[e] = e.value
+                            e.value = live
+                            setFlag(e)
+                        else
+                            set[e] = Choice.copy(e.initial)
+                        end
+                    end
+                    pg.sets[choice] = set
+                end
+            end
         end
     end
     if cfg.accent and cfg.accent.preset then

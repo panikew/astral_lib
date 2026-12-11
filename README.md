@@ -62,7 +62,7 @@ Scripts) and is the quickest tour of the API.
 | --- | --- |
 | `Astral:Window{Title, Key, User, Plan, Size, Position, Accent, Decorations}` | `Key` toggles the menu (default Insert) |
 | `win:Tab{Name, Icon}` | icons: `mouse crosshair eye palette gear list code` |
-| `tab:Page{Name, Choices, ChoiceDefault, ChoiceCallback, Columns}` | `page:GetChoice()`, `page:SetChoices(list)` |
+| `tab:Page{Name, Choices, ChoiceDefault, ChoiceCallback, Columns, Shared}` | `page:GetChoice()`, `page:SetChoices(list)`; each choice keeps its own values unless `Shared = true` |
 | `page:Panel{Name, Column, Fill}` | `Name = nil` for a headerless panel; `Fill` takes the rest of the column |
 
 ### Items
@@ -75,6 +75,7 @@ Scripts) and is the quickest tour of the API.
 | `ColorRow` | label + colour dot, returns the picker |
 | `Button` | `Accent` for the gradient style |
 | `Textbox` | `Placeholder, Default, MaxLength` |
+| `Keybind` | `Default, AllowNone`; value is a virtual-key code, `Astral.KeyName(vk)` names it |
 | `List` | rows of `"name"` or `{ name, detail }` |
 | `Label`, `Separator`, `Custom{Height, Draw}` | `Draw(painter, x, y, w, h)` |
 
@@ -83,12 +84,15 @@ Accessories hang off the right of a row: `item:ColorPicker{Default, Alpha, Alpha
 
 Every item has `:Set(v)`, `:Get()`, `:OnChanged(fn)`, `:SetVisible(b)`, `:SetTooltip(s)`.
 Values are mirrored in `Astral.Flags` under `Tab.Page.Panel.Name` unless `Flag` is given.
+On a page with `Choices`, `Flags` and `:Get()` hold the choice on screen; read or write another one
+with `item:GetFor("Snipers")` / `item:SetFor("Snipers", v)`. Configs save every choice.
 
 ### Binds, search, overlays
 
 - Right-click a checkbox or slider to bind it: Hold, Toggle or Always on, optional slider value,
   optional entry in the binds list.
-- Footer search (or Ctrl+F) dims every row that doesn't match.
+- Footer search (or Ctrl+F) dims every row that doesn't match, looks inside settings popups and
+  jumps to the first tab / page with a hit; `win:SetSearch(s)` sets it from code.
 - `Astral.Watermark`, `Astral.BindsList`, `Astral:AddOverlay(fn(painter))`.
 - `Astral:SetAccent("Salmon" | "Crimson" | "Sunset")` or `Astral:SetAccent("Custom", start, finish)`.
 - `Astral:SaveConfig(name)`, `LoadConfig`, `DeleteConfig`, `ListConfigs` (in `workspace/astral/configs`),
