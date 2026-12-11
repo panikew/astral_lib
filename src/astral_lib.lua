@@ -3156,20 +3156,44 @@ Library.Watermark = true
 Library.BindsList = true
 local FPS = { v = 60 }
 
+-- "User name Fps n Ms n": labels soft, name bright, numbers in the accent. Readouts refresh at 2 Hz
 local function drawWatermark()
+    local t = now()
+    if not FPS.at or t - FPS.at >= 0.5 then
+        FPS.at = t
+        FPS.shown = floor(FPS.v + 0.5)
+        local ok, ping = pcall(GetPingValue)
+        FPS.ping = ok and tonumber(ping) and floor(tonumber(ping) + 0.5) or nil
+    end
     local win = Library.Windows[1]
-    local name = win and win.user or "user"
-    local s = sfmt("%s  |  %s  |  %d fps  |  %s", Library.Name, name, floor(FPS.v + 0.5), os.date("%H:%M"))
+    local parts = {
+        { "User", P.text_soft }, { win and win.user or "user", P.text },
+        { "Fps", P.text_soft }, { tostring(FPS.shown), P.accent },
+    }
+    if FPS.ping then
+        parts[#parts + 1] = { "Ms", P.text_soft }
+        parts[#parts + 1] = { tostring(FPS.ping), P.accent }
+    end
+    local space = textWidth(" ", "bold") + 1
+    local tw = 0
+    for i, p in ipairs(parts) do
+        p.w = textWidth(p[1], "bold")
+        tw = tw + p.w + (i > 1 and space or 0)
+    end
     local vw = vpSize()
-    local tw = textWidth(s, "regular")
-    local h = 28
-    local x1, y1 = vw - 16, 16 + h
-    local x0, y0 = x1 - tw - 28, y1 - h
-    local r = M.window_rounding
-    glow(x0, y0, x1 - x0, h, r, 0x000000, 0.35, 14, 0, 4)
-    rect(x0, y0, x1 - x0, h, P.panel, 1, r)
-    gradRect(x0, y0, x1 - x0, 2, min(r, 1), P.title_left, P.title_right, "h", 1)
-    textCap(x0 + 14, (y0 + y1) * 0.5 + 1, s, "regular", P.text_soft, 1)
+    local pad, line, body, r = 7, 3, 20, 4
+    local w, h = snap(tw + pad * 2), line + body
+    local x0, y0 = snap(vw - 16 - w), 16
+    glow(x0, y0, w, h, r, 0x000000, 0.3, 12, 0, 3)
+    rect(x0, y0, w, h, P.panel, 1, r)
+    -- same rounded accent line as the binds list
+    gradRect(x0, y0, w, line + r, r, P.title_left, P.title_right, "h", 1, "top")
+    rect(x0, y0 + line, w, min(r, body), P.panel, 1, 0)
+    local tx, cy = x0 + pad, y0 + line + body * 0.5
+    for _, p in ipairs(parts) do
+        textCap(snap(tx), cy, p[1], "bold", p[2], 1)
+        tx = tx + p.w + space
+    end
 end
 
 local BL = { x = 24, y = 220 }
