@@ -3201,16 +3201,34 @@ local function drawBindsList()
     end
     -- empty list: only while the menu is open, as a hint and so it can be placed
     if #shown == 0 and not menuOpen then return end
-    local w, head, row = 210, 26, 22
-    local h = head + row * max(#shown, 1) + 6
-    local x, y = BL.x, BL.y
-    local r = M.window_rounding
-    glow(x, y, w, h, r, 0x000000, 0.3, 14, 0, 4)
+    -- right column: a slider's bound value, a checkbox's key ("on" when always on)
+    local rows = {}
+    local pad, gap, line, head, row = 10, 18, 2, 22, 24
+    local w = textWidth("Binds", "bold") + pad * 2
+    for i, b in ipairs(shown) do
+        local e = b.item
+        local label = e.name ~= "" and e.name or e.kind
+        local value
+        if e.kind == "slider" then value = sliderText(e, b.value)
+        elseif b.mode == "Always" then value = "on"
+        else value = keyName(b.key) end
+        rows[i] = { b = b, label = label, value = value }
+        w = max(w, textWidth(label, "bold") + gap + textWidth(value, "bold") + pad * 2)
+    end
+    if #shown == 0 then w = max(w, textWidth("Right-click an option", "regular") + pad * 2) end
+    w = snap(max(w, 120))
+    local bodyH = row * max(#shown, 1) + 2
+    local h = line + head + bodyH
+    local x, y = snap(BL.x), snap(BL.y)
+    local r = 3
+    glow(x, y, w, h, r, 0x000000, 0.3, 12, 0, 3)
     rect(x, y, w, h, P.panel, 1, r)
-    gradRect(x, y, w, head, r, P.title_left, P.title_right, "h", 1, "top")
-    textCap(x + 10, y + head * 0.5, "Binds", "bold", P.text, 1)
+    rrect(x, y, w, line + head, P.card, 1, r, "top")
+    gradRect(x, y, w, line, min(r, 1), P.title_left, P.title_right, "h", 1)
+    local tw = textWidth("Binds", "bold")
+    textCap(snap(x + (w - tw) * 0.5), y + line + head * 0.5, "Binds", "bold", P.text_soft, 1)
     if #shown == 0 then
-        textCap(x + 10, y + head + 3 + row * 0.5, "Right-click an option", "regular", P.text_dim, 1, w - 20)
+        textCap(x + pad, y + line + head + row * 0.5, "Right-click an option", "regular", P.text_dim, 1, w - pad * 2)
     end
     -- draggable by its header while the menu is open
     if menuOpen then
@@ -3223,15 +3241,12 @@ local function drawBindsList()
             BL.drag = nil
         end
     end
-    local ry = y + head + 3
-    local modes = { Hold = "hold", Toggle = "toggle", Always = "always" }
-    for _, b in ipairs(shown) do
-        local label = b.item.name ~= "" and b.item.name or b.item.kind
-        local m = "[" .. (modes[b.mode] or "hold") .. "]"
-        if b.mode ~= "Always" then m = keyName(b.key) .. " " .. m end
-        textCap(x + 10, ry + row * 0.5, label, "regular", b.active and P.text or P.text_dim, 1, w - 30 - textWidth(m, "regular"))
-        local mw = textWidth(m, "regular")
-        textCap(x + w - 10 - mw, ry + row * 0.5, m, "regular", b.active and P.accent or P.text_dim, 1)
+    local ry = y + line + head + 1
+    for _, it in ipairs(rows) do
+        local col = it.b.active and P.text_soft or P.text_dim
+        textCap(x + pad, ry + row * 0.5, it.label, "bold", col, 1)
+        local vw = textWidth(it.value, "bold")
+        textCap(x + w - pad - vw, ry + row * 0.5, it.value, "bold", col, 1)
         ry = ry + row
     end
 end
