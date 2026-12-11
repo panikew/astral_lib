@@ -946,11 +946,15 @@ local function keyDown(vk)
     return iskeypressed(vk) == true
 end
 
--- edge + auto-repeat
+-- edge + auto-repeat. A key only polled now and then (typing, toggles, capture) resyncs without
+-- firing when it wasn't polled last frame, so a stale "down" never swallows its next press
 local function keyPress(vk, rep)
     local st = I.keys[vk]
     if not st then st = {} I.keys[vk] = st end
     local d = keyDown(vk)
+    local frame = Draw.frame
+    if st.at and st.at < frame - 1 then st.d = d end
+    st.at = frame
     local fire = false
     if d and not st.d then
         fire = true
@@ -3471,16 +3475,15 @@ local function handleKeys()
             UI.focus = nil
             return
         end
+        -- first listening frame only syncs: keys already held then don't count as the new key
+        local priming = f.primed ~= true
+        f.primed = true
         for vk = 2, 254 do
             if vk ~= 0x1B and vk ~= 0x08 and vk ~= 0x2E and vk ~= 0x10 and vk ~= 0x11 and vk ~= 0x12 then
-                if keyDown(vk) then
-                    local st = I.keys[vk]
-                    if not (st and st.d) then
-                        assign(vk)
-                        UI.focus = nil
-                        keyPress(vk)
-                        return
-                    end
+                if keyPress(vk) and not priming then
+                    assign(vk)
+                    UI.focus = nil
+                    return
                 end
             end
         end
