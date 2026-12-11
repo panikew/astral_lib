@@ -3174,10 +3174,10 @@ local function drawWatermark()
         parts[#parts + 1] = { "Ms", P.text_soft }
         parts[#parts + 1] = { tostring(FPS.ping), P.accent }
     end
-    local space = textWidth(" ", "bold") + 1
+    local space = textWidth(" ", "regular") + 1
     local tw = 0
     for i, p in ipairs(parts) do
-        p.w = textWidth(p[1], "bold")
+        p.w = textWidth(p[1], "regular")
         tw = tw + p.w + (i > 1 and space or 0)
     end
     local vw = vpSize()
@@ -3191,7 +3191,7 @@ local function drawWatermark()
     rect(x0, y0 + line, w, min(r, body), P.panel, 1, 0)
     local tx, cy = x0 + pad, y0 + line + body * 0.5
     for _, p in ipairs(parts) do
-        textCap(snap(tx), cy, p[1], "bold", p[2], 1)
+        textCap(snap(tx), cy, p[1], "regular", p[2], 1)
         tx = tx + p.w + space
     end
 end
@@ -3210,7 +3210,7 @@ local function drawBindsList()
     -- right column: a slider's bound value, a checkbox's key ("on" when always on)
     local rows = {}
     local pad, gap, line, head, row = 10, 18, 3, 22, 24
-    local w = textWidth("Binds", "bold") + pad * 2
+    local w = textWidth("Binds", "regular") + pad * 2
     for i, b in ipairs(shown) do
         local e = b.item
         local label = e.name ~= "" and e.name or e.kind
@@ -3219,7 +3219,7 @@ local function drawBindsList()
         elseif b.mode == "Always" then value = "on"
         else value = keyName(b.key) end
         rows[i] = { b = b, label = label, value = value }
-        w = max(w, textWidth(label, "bold") + gap + textWidth(value, "bold") + pad * 2)
+        w = max(w, textWidth(label, "regular") + gap + textWidth(value, "regular") + pad * 2)
     end
     if #shown == 0 then w = max(w, textWidth("Right-click an option", "regular") + pad * 2) end
     w = snap(max(w, 120))
@@ -3233,8 +3233,8 @@ local function drawBindsList()
     -- so its ends follow the panel's corners
     gradRect(x, y, w, line + r, r, P.title_left, P.title_right, "h", 1, "top")
     rect(x, y + line, w, head, P.card, 1, 0)
-    local tw = textWidth("Binds", "bold")
-    textCap(snap(x + (w - tw) * 0.5), y + line + head * 0.5, "Binds", "bold", P.text_soft, 1)
+    local tw = textWidth("Binds", "regular")
+    textCap(snap(x + (w - tw) * 0.5), y + line + head * 0.5, "Binds", "regular", P.text_soft, 1)
     if #shown == 0 then
         textCap(x + pad, y + line + head + row * 0.5, "Right-click an option", "regular", P.text_dim, 1, w - pad * 2)
     end
@@ -3252,9 +3252,9 @@ local function drawBindsList()
     local ry = y + line + head + 1
     for _, it in ipairs(rows) do
         local col = it.b.active and P.text_soft or P.text_dim
-        textCap(x + pad, ry + row * 0.5, it.label, "bold", col, 1)
-        local vw = textWidth(it.value, "bold")
-        textCap(x + w - pad - vw, ry + row * 0.5, it.value, "bold", col, 1)
+        textCap(x + pad, ry + row * 0.5, it.label, "regular", col, 1)
+        local vw = textWidth(it.value, "regular")
+        textCap(x + w - pad - vw, ry + row * 0.5, it.value, "regular", col, 1)
         ry = ry + row
     end
 end
