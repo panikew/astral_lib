@@ -3203,7 +3203,7 @@ local function drawBindsList()
     if #shown == 0 and not menuOpen then return end
     -- right column: a slider's bound value, a checkbox's key ("on" when always on)
     local rows = {}
-    local pad, gap, line, head, row = 10, 18, 2, 22, 24
+    local pad, gap, line, head, row = 10, 18, 3, 22, 24
     local w = textWidth("Binds", "bold") + pad * 2
     for i, b in ipairs(shown) do
         local e = b.item
@@ -3220,11 +3220,13 @@ local function drawBindsList()
     local bodyH = row * max(#shown, 1) + 2
     local h = line + head + bodyH
     local x, y = snap(BL.x), snap(BL.y)
-    local r = 3
+    local r = 4
     glow(x, y, w, h, r, 0x000000, 0.3, 12, 0, 3)
     rect(x, y, w, h, P.panel, 1, r)
-    rrect(x, y, w, line + head, P.card, 1, r, "top")
-    gradRect(x, y, w, line, min(r, 1), P.title_left, P.title_right, "h", 1)
+    -- accent line = top of a rounded gradient block, the header covers the rest,
+    -- so its ends follow the panel's corners
+    gradRect(x, y, w, line + r, r, P.title_left, P.title_right, "h", 1, "top")
+    rect(x, y + line, w, head, P.card, 1, 0)
     local tw = textWidth("Binds", "bold")
     textCap(snap(x + (w - tw) * 0.5), y + line + head * 0.5, "Binds", "bold", P.text_soft, 1)
     if #shown == 0 then
