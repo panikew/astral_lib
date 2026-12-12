@@ -122,6 +122,8 @@ end
 accent:OnChanged(applyAccent)
 custom:OnChanged(function(c) accentStart = math.floor(c.R * 255 + 0.5) * 65536 + math.floor(c.G * 255 + 0.5) * 256 + math.floor(c.B * 255 + 0.5) applyAccent() end)
 customEnd:OnChanged(function(c) accentEnd = math.floor(c.R * 255 + 0.5) * 65536 + math.floor(c.G * 255 + 0.5) * 256 + math.floor(c.B * 255 + 0.5) applyAccent() end)
+m2:Slider({ Name = "Dimensions", Min = 2, Max = 3, Default = 2, Suffix = "D", Tooltip = "3D stands the menu in the world; aim at it to use it.",
+    Callback = function(v) Astral:Set3D(v >= 3) end })
 m2:Keybind({ Name = "Menu key", Default = "Insert", AllowNone = false, Tooltip = "Key that opens and closes the menu.",
     Callback = function(vk) win:SetKey(vk) end })
 m2:Button({ Name = "Unload", Callback = function() Astral:Unload() end })

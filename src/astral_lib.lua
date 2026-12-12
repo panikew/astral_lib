@@ -346,7 +346,7 @@ end
 -- immediate mode over pooled Drawing objects; only changed properties are written
 
 local Draw = {
-    sq = {}, nsq = 0, ci = {}, nci = 0, li = {}, nli = 0,
+    sq = {}, nsq = 0, qu = {}, nqu = 0, ci = {}, nci = 0, li = {}, nli = 0,
     sets = {}, touched = {}, prevTouched = {},
     data = {}, meta = {}, dataCount = 0,
     frame = 0, z = 0, alpha = 1, clip = nil, dead = false,
@@ -354,7 +354,7 @@ local Draw = {
 
 local function drawBegin()
     Draw.frame = Draw.frame + 1
-    Draw.nsq, Draw.nci, Draw.nli = 0, 0, 0
+    Draw.nsq, Draw.nqu, Draw.nci, Draw.nli = 0, 0, 0, 0
     Draw.z = 0
     Draw.prevTouched, Draw.touched = Draw.touched, {}
 end
@@ -368,6 +368,7 @@ end
 
 local function drawEnd()
     hideTail(Draw.sq, Draw.nsq)
+    hideTail(Draw.qu, Draw.nqu)
     hideTail(Draw.ci, Draw.nci)
     hideTail(Draw.li, Draw.nli)
     local frame = Draw.frame
@@ -408,6 +409,382 @@ local function nextZ()
     return z
 end
 
+---------------------------------------------------------------- 3D mode
+-- The menu keeps its 2D layout; in 3D that layout is a sheet standing in the world. While
+-- Draw.v3 is set every primitive goes through the sheet -> screen homography: fills become
+-- filled Quads, text / icons / small round shapes become sprites baked with the local shear
+-- (Images can be scaled but not skewed), and the mouse is mapped back onto the sheet.
+
+local V3 = { want = false, placed = false, ready = false, vars = {}, nvars = 0, spent = 0, BUDGET = 0.0015 }
+
+-- stand the sheet in front of the camera, facing it, centred on the layout point cx, cy
+function V3.place(cx, cy, dist)
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local cf, vp = cam.CFrame, cam.ViewportSize
+    local focal = vp.Y * 0.5 / math.tan(math.rad(cam.FieldOfView) * 0.5)
+    local p, r, u, l = cf.Position, cf.RightVector, cf.UpVector, cf.LookVector
+    V3.ox, V3.oy, V3.oz = p.X + l.X * dist, p.Y + l.Y * dist, p.Z + l.Z * dist
+    V3.rx, V3.ry, V3.rz = r.X, r.Y, r.Z
+    V3.ux, V3.uy, V3.uz = u.X, u.Y, u.Z
+    V3.nx, V3.ny, V3.nz = l.X, l.Y, l.Z
+    V3.cx, V3.cy, V3.s = cx, cy, dist / focal * 0.93
+    V3.placed = true
+    V3.update()
+end
+
+-- homography for this frame's camera
+function V3.update()
+    V3.spent, V3.ready = 0, false
+    if not V3.placed then return end
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local cf, vp = cam.CFrame, cam.ViewportSize
+    local hw, hh = vp.X * 0.5, vp.Y * 0.5
+    local focal = hh / math.tan(math.rad(cam.FieldOfView) * 0.5)
+    local p, r, u, l = cf.Position, cf.RightVector, cf.UpVector, cf.LookVector
+    local dx, dy, dz, s = V3.ox - p.X, V3.oy - p.Y, V3.oz - p.Z, V3.s
+    local function row(v)
+        local x, y, z = v.X, v.Y, v.Z
+        local a = (V3.rx * x + V3.ry * y + V3.rz * z) * s
+        local b = -(V3.ux * x + V3.uy * y + V3.uz * z) * s
+        return a, b, dx * x + dy * y + dz * z - a * V3.cx - b * V3.cy
+    end
+    local xa, xb, xc = row(r)
+    local ya, yb, yc = row(u)
+    local g, h, i = row(l)
+    V3.a, V3.b, V3.c = hw * g + focal * xa, hw * h + focal * xb, hw * i + focal * xc
+    V3.d, V3.e, V3.f = hh * g - focal * ya, hh * h - focal * yb, hh * i - focal * yc
+    V3.g, V3.h, V3.i = g, h, i
+    V3.back = dx * V3.nx + dy * V3.ny + dz * V3.nz <= 0
+    V3.ready = true
+end
+
+function V3.proj(x, y)
+    local z = V3.g * x + V3.h * y + V3.i
+    if z < 0.2 then return nil end
+    return (V3.a * x + V3.b * y + V3.c) / z, (V3.d * x + V3.e * y + V3.f) / z, z
+end
+
+-- screen point plus the local derivatives; nil when behind the camera or seen from the back
+function V3.jac(x, y)
+    local X, Y, z = V3.proj(x, y)
+    if not X then return nil end
+    local xu, xv = (V3.a - X * V3.g) / z, (V3.b - X * V3.h) / z
+    local yu, yv = (V3.d - Y * V3.g) / z, (V3.e - Y * V3.h) / z
+    local det = xu * yv - xv * yu
+    if det <= 0.001 then return nil end
+    return X, Y, xu, xv, yu, yv, sqrt(det)
+end
+
+-- screen -> sheet
+function V3.unproj(X, Y)
+    if not V3.ready then return nil end
+    local m, n, o = V3.a - X * V3.g, V3.b - X * V3.h, X * V3.i - V3.c
+    local q, r, s = V3.d - Y * V3.g, V3.e - Y * V3.h, Y * V3.i - V3.f
+    local det = m * r - n * q
+    if abs(det) < 1e-9 then return nil end
+    local x, y = (o * r - n * s) / det, (m * s - o * q) / det
+    if V3.jac(x, y) then return x, y end
+    return nil
+end
+
+function V3.quad(x1, y1, x2, y2, x3, y3, x4, y4, c, op)
+    if op <= 0.003 or not V3.ready then return end
+    x1, y1 = V3.proj(x1, y1)
+    x2, y2 = V3.proj(x2, y2)
+    x3, y3 = V3.proj(x3, y3)
+    x4, y4 = V3.proj(x4, y4)
+    if not (x1 and x2 and x3 and x4) then return end
+    -- soft edges need one winding, and the sheet's is reversed from behind
+    if V3.back then x2, y2, x4, y4 = x4, y4, x2, y2 end
+    local n = Draw.nqu + 1
+    Draw.nqu = n
+    local o = Draw.qu[n]
+    if not o then
+        local d = Drawing.new("Quad")
+        d.Visible = false
+        d.Filled = true
+        d.Thickness = 1
+        o = { d = d, v = false }
+        Draw.qu[n] = o
+    end
+    local d = o.d
+    if o.x1 ~= x1 or o.y1 ~= y1 then d.PointA = Vector2.new(x1, y1) o.x1, o.y1 = x1, y1 end
+    if o.x2 ~= x2 or o.y2 ~= y2 then d.PointB = Vector2.new(x2, y2) o.x2, o.y2 = x2, y2 end
+    if o.x3 ~= x3 or o.y3 ~= y3 then d.PointC = Vector2.new(x3, y3) o.x3, o.y3 = x3, y3 end
+    if o.x4 ~= x4 or o.y4 ~= y4 then d.PointD = Vector2.new(x4, y4) o.x4, o.y4 = x4, y4 end
+    if o.c ~= c then d.Color = c3(c) o.c = c end
+    if o.a ~= op then d.Transparency = op o.a = op end
+    local z = Draw.z + 1
+    Draw.z = z
+    if o.z ~= z then d.ZIndex = z o.z = z end
+    if not o.v then d.Visible = true o.v = true end
+end
+
+function V3.box(x, y, w, h, c, op)
+    V3.quad(x, y, x + w, y, x + w, y + h, x, y + h, c, op)
+end
+
+-- rounded fill: opaque ones stack boxes inset along the corner arc (overlaps don't show),
+-- translucent ones are three bands with the corners cut
+function V3.rect(x, y, w, h, c, op, r)
+    r = min(r or 0, w * 0.5, h * 0.5)
+    if r < 2 then return V3.box(x, y, w, h, c, op) end
+    if op >= 0.99 then
+        local n = r >= 5 and 4 or 3
+        for i = 0, n - 1 do
+            local t = i / (n - 1) * pi * 0.5
+            local ix, iy = r * (1 - cos(t)), r * (1 - sin(t))
+            V3.box(x + ix, y + iy, w - ix * 2, h - iy * 2, c, op)
+        end
+        return
+    end
+    local k = r * 0.5
+    V3.quad(x + k, y, x + w - k, y, x + w, y + k, x, y + k, c, op)
+    if h > k * 2 then V3.box(x, y + k, w, h - k * 2, c, op) end
+    V3.quad(x, y + h - k, x + w, y + h - k, x + w - k, y + h, x + k, y + h, c, op)
+end
+
+-- linear gradient in strips; r rounds the corners (all or just the top)
+function V3.grad(x, y, w, h, c0, a0, c1, a1, dir, a, r, corners)
+    a = (a or 1) * Draw.alpha
+    local cl = Draw.clip
+    if cl and (x < cl[1] - 0.01 or y < cl[2] - 0.01 or x + w > cl[3] + 0.01 or y + h > cl[4] + 0.01) then return end
+    local horiz = dir == "h"
+    local len, wide = horiz and w or h, horiz and h or w
+    r = min(r or 0, w * 0.5, h * 0.5)
+    local n = clamp(ceil(len / (a0 ~= a1 and 4 or len > 60 and 16 or 3)), 2, a0 ~= a1 and 48 or 36)
+    local solid = a0 * a >= 0.99 and a1 * a >= 0.99
+    local function inset(p)
+        local d = min(p, len - p)
+        if d >= r then return 0 end
+        d = r - d
+        return r - sqrt(max(r * r - d * d, 0))
+    end
+    -- cuts: even steps, plus short ones along the rounded ends
+    local cuts = {}
+    if r >= 2 then
+        for i = 0, 3 do cuts[#cuts + 1] = r * (1 - cos(i / 4 * pi * 0.5)) end
+        n = max(1, min(n, ceil((len - r * 2) / 4)))
+        if len > r * 2 then for i = 0, n do cuts[#cuts + 1] = r + (len - r * 2) * i / n end else cuts[#cuts + 1] = r end
+        for i = 3, 0, -1 do cuts[#cuts + 1] = len - r * (1 - cos(i / 4 * pi * 0.5)) end
+    else
+        for i = 0, n do cuts[i + 1] = len * i / n end
+    end
+    for i = 1, #cuts - 1 do
+        local p0, p1 = cuts[i], cuts[i + 1]
+        local t = (p0 + p1) * 0.5 / len
+
+        local i0, i1 = 0, 0
+        if r >= 1 then i0, i1 = inset(p0), inset(min(p1, len)) end
+        local c, op = mix(c0, c1, t), lerp(a0, a1, t) * a
+        if horiz then
+            local b0, b1 = i0, i1
+            if corners == "top" then b0, b1 = 0, 0 end
+            V3.quad(x + p0, y + i0, x + p1, y + i1, x + p1, y + wide - b1, x + p0, y + wide - b0, c, op)
+        else
+            if corners == "top" and p0 > len * 0.5 then i0, i1 = 0, 0 end
+            V3.quad(x + i0, y + p0, x + wide - i0, y + p0, x + wide - i1, y + p1, x + i1, y + p1, c, op)
+        end
+    end
+    -- quads have soft edges, so opaque strips get their joints covered just inside the outline
+    if solid and wide > 2 then
+        for i = 2, #cuts - 1 do
+            local p = cuts[i]
+            local e = min((r >= 1 and inset(p) or 0) + 1, wide * 0.5 - 0.5)
+            local f = corners == "top" and horiz and 1 or e
+            local c = mix(c0, c1, p / len)
+            local p0, p1 = max(p - 1.25, 0.75), min(p + 1.25, len - 0.75)
+            if horiz then V3.box(x + p0, y + e, p1 - p0, wide - e - f, c, a)
+            else V3.box(x + e, y + p0, wide - e * 2, p1 - p0, c, a) end
+        end
+    end
+end
+
+-- soft shadow: grown boxes whose stacked opacity follows the (1 - t)^1.55 falloff
+function V3.glow(x, y, w, h, r, col, a, size)
+    a = a * Draw.alpha
+    local n = size >= 12 and 7 or 4
+    local have = 0
+    for i = n, 1, -1 do
+        local e = size * (i - 0.5) / n
+        local want = a * (1 - e / size) ^ 1.55
+        local add = (want - have) / (1 - have)
+        have = want
+        V3.rect(x - e, y - e, w + e * 2, h + e * 2, col, min(add, 0.98), r + e)
+    end
+end
+
+-- bake resolution for an axis drawn at `k` screen px per layout px: Images have no mipmaps,
+-- so small ones are baked small instead of being squeezed
+V3.RES = { 0.3, 0.4, 0.55, 0.75, 1, 1.4, 2 }
+function V3.res(k, cap)
+    for i, v in ipairs(V3.RES) do
+        if v >= cap then return cap, i end
+        if v >= k * 0.95 then return v, i end
+    end
+    return cap, #V3.RES
+end
+
+function V3.free(v)
+    local s = v and Draw.data[v.key] and Draw.sets[v.key]
+    return s and #s > (s.frame == Draw.frame and s.n or 0)
+end
+
+-- w x h picture centred on cx, cy. sample(u, v) -> colour, alpha in layout pixels. The shear is
+-- quantised so variants get reused; past the frame budget the last baked variant stands in.
+function V3.sprite(img, key, cx, cy, w, h, a, ss, sample)
+    local cl = Draw.clip
+    if cl and (cx - w * 0.5 < cl[1] - 1 or cy - h * 0.5 < cl[2] - 1 or cx + w * 0.5 > cl[3] + 1 or cy + h * 0.5 > cl[4] + 1) then return end
+    if not V3.ready then return end
+    local X, Y, xu, xv, yu, yv = V3.jac(cx, cy)
+    if not X or xu <= 0.02 or yv <= 0.02 then return end
+    local kx = clamp(floor(xv / xu * 10 + 0.5), -9, 9)
+    local ky = clamp(floor(yu / yv * 10 + 0.5), -9, 9)
+    local set = V3.vars[key]
+    if not set then
+        if V3.nvars > 4000 then V3.vars, V3.nvars = {}, 0 end
+        set = {}
+        V3.vars[key] = set
+        V3.nvars = V3.nvars + 1
+    end
+    local qx, lx = V3.res(xu, ss)
+    local qy, ly = V3.res(yv, ss)
+    local id = ((kx + 9) * 19 + ky + 9) * 64 + lx * 8 + ly
+    local v = set[id]
+    -- a variant is free to draw when it is baked and has a spare Drawing. Out of budget, the
+    -- closest free one stands in until the camera settles.
+    if V3.spent > V3.BUDGET and not V3.free(v) then
+        local best
+        v = nil
+        for _, o in pairs(set) do
+            if V3.free(o) then
+                local d = abs(o.sx * 10 - kx) + abs(o.sy * 10 - ky) + abs(o.qx - qx) * 4 + abs(o.qy - qy) * 4
+                if not best or d < best then best, v = d, o end
+            end
+        end
+        if not v then return end
+    end
+    if not v then
+        do
+            local sx, sy = kx / 10, ky / 10
+            v = { key = "v\0" .. key .. "\0" .. id, sx = sx, sy = sy, qx = qx, qy = qy,
+                w = ceil((w + abs(sx) * h) * qx) + 2, h = ceil((h + abs(sy) * w) * qy) + 2 }
+            -- keep the pixel grid lined up with the source when nothing is resampled
+            if qx == 1 and sx == 0 and (v.w - w) % 2 ~= 0 then v.w = v.w + 1 end
+            if qy == 1 and sy == 0 and (v.h - h) % 2 ~= 0 then v.h = v.h + 1 end
+            set[id] = v
+        end
+    end
+    local function build()
+        local sx, sy, bw, bh = v.sx, v.sy, v.w, v.h
+        local det = 1 - sx * sy
+        local nx = v.qx < ss and min(4, ceil(ss / v.qx)) or 1
+        local ny = v.qy < ss and min(4, ceil(ss / v.qy)) or 1
+        local png = pngFrom(bw, bh, function(px, py)
+            local r, g, b, sum = 0, 0, 0, 0
+            for j = 1, ny do
+                local oy = (py + (j - 0.5) / ny - bh * 0.5) / v.qy
+                for i = 1, nx do
+                    local ox = (px + (i - 0.5) / nx - bw * 0.5) / v.qx
+                    local c, al = sample((ox - sx * oy) / det + w * 0.5, (oy - sy * ox) / det + h * 0.5)
+                    if nx * ny == 1 then return c, al end
+                    if al > 0 then
+                        local cr, cg, cb = chan(c)
+                        r, g, b, sum = r + cr * al, g + cg * al, b + cb * al, sum + al
+                    end
+                end
+            end
+            if sum <= 0 then return (sample(w * 0.5, h * 0.5)), 0 end
+            return rgb(r / sum, g / sum, b / sum), sum / (nx * ny)
+        end)
+        return png, 0, 0, bw, bh
+    end
+    local dw, dh = v.w / v.qx * xu, v.h / v.qy * yv
+    local t0 = not V3.free(v) and now()
+    Draw.v3, Draw.clip = false, nil
+    img(v.key, build, X - dw * 0.5, Y - dh * 0.5, a, dw, dh)
+    Draw.v3, Draw.clip = true, cl
+    if t0 then V3.spent = V3.spent + now() - t0 end
+end
+
+-- bilinear sampler over an alpha mask
+function V3.mask(al, w, h, col)
+    local function at(x, y)
+        if x < 0 or y < 0 or x >= w or y >= h then return 0 end
+        return al[y * w + x + 1] or 0
+    end
+    return function(u, v)
+        u, v = u - 0.5, v - 0.5
+        local x, y = floor(u), floor(v)
+        local fx, fy = u - x, v - y
+        return col, lerp(lerp(at(x, y), at(x + 1, y), fx), lerp(at(x, y + 1), at(x + 1, y + 1), fx), fy) / 255
+    end
+end
+
+function V3.text(img, x, y, s, style, col, a, limit)
+    local f = Font[style]
+    f.runs = f.runs or {}
+    local run = f.runs[s]
+    if not run then
+        f.nruns = (f.nruns or 0) + 1
+        if f.nruns > 1500 then f.runs, f.nruns = {}, 1 end
+        run = codes(s)
+        f.runs[s] = run
+    end
+    local pen = 0
+    for _, c in ipairs(run) do
+        local g = glyph(f, c)
+        if g.w > 0 then
+            if limit and pen + g.x0 + g.w > limit + 1 then return end
+            g.keys = g.keys or {}
+            local k = g.keys[col]
+            if not k then k = style .. "\0" .. c .. "\0" .. col g.keys[col] = k end
+            V3.sprite(img, k, x + pen + g.x0 + g.w * 0.5, y + g.y0 + g.h * 0.5, g.w, g.h, a, 1, V3.mask(g.al, g.w, g.h, col))
+        end
+        pen = pen + g.adv
+    end
+end
+
+function V3.circle(img, draw, x, y, radius, c, a, filled, thick)
+    if radius <= 2 then
+        local X, Y, _, _, _, _, k = V3.jac(x, y)
+        if not X then return end
+        local cl = Draw.clip
+        Draw.v3, Draw.clip = false, nil
+        draw(X, Y, radius * k, c, a, filled, thick)
+        Draw.v3, Draw.clip = true, cl
+        return
+    end
+    local ring = filled == false and (thick or 1) * 0.5 or nil
+    local size = radius * 2 + 3
+    V3.sprite(img, sfmt("ci\0%g\0%d\0%g", radius, c, ring or 0), x, y, size, size, a, 2, function(u, v)
+        local d = sqrt((u - size * 0.5) ^ 2 + (v - size * 0.5) ^ 2) - radius
+        if ring then d = abs(d) - ring end
+        return c, sat(0.5 - d * 2)
+    end)
+end
+
+function V3.line(draw, x1, y1, x2, y2, c, a, thick)
+    local X, Y, _, _, _, _, k = V3.jac(x1, y1)
+    local X2, Y2 = V3.proj(x2, y2)
+    if not X or not X2 then return end
+    local cl = Draw.clip
+    Draw.v3, Draw.clip = false, nil
+    draw(X, Y, X2, Y2, c, a, (thick or 1) * k)
+    Draw.v3, Draw.clip = true, cl
+end
+
+-- layout mouse: the sheet point under the cursor (or the crosshair in first person)
+function V3.mouse(I)
+    I.rx, I.ry = I.mx, I.my
+    if not V3.ready then return end
+    local x, y = V3.unproj(I.mx, I.my)
+    if x then V3.lx, V3.ly = x, y elseif not I.m1 then V3.lx, V3.ly = -1e5, -1e5 end
+    I.mx, I.my = V3.lx or -1e5, V3.ly or -1e5
+end
+
 -- flat or rounded fill
 -- every primitive is a no-op once unloaded: Unload can run from a callback in the
 -- middle of a frame, and anything drawn after it would be orphaned on screen
@@ -422,6 +799,7 @@ local function rect(x, y, w, h, c, a, r)
     end
     local op = (a or 1) * Draw.alpha
     if op <= 0.003 then return end
+    if Draw.v3 then return V3.rect(x, y, w, h, c, op, r) end
     r = r or 0
     local n = Draw.nsq + 1
     Draw.nsq = n
@@ -467,6 +845,7 @@ local function circle(x, y, radius, c, a, filled, thick)
     if cl and (x - radius < cl[1] or y - radius < cl[2] or x + radius > cl[3] or y + radius > cl[4]) then return end
     local op = (a or 1) * Draw.alpha
     if op <= 0.003 then return end
+    if Draw.v3 then return V3.circle(Draw.image, circle, x, y, radius, c, a, filled, thick) end
     local n = Draw.nci + 1
     Draw.nci = n
     local o = Draw.ci[n]
@@ -497,6 +876,7 @@ local function line(x1, y1, x2, y2, c, a, thick)
     if cl and (min(x1, x2) < cl[1] or min(y1, y2) < cl[2] or max(x1, x2) > cl[3] or max(y1, y2) > cl[4]) then return end
     local op = (a or 1) * Draw.alpha
     if op <= 0.003 then return end
+    if Draw.v3 then return V3.line(line, x1, y1, x2, y2, c, a, thick) end
     local n = Draw.nli + 1
     Draw.nli = n
     local o = Draw.li[n]
@@ -573,6 +953,7 @@ local function image(key, build, x, y, a, sw, sh)
     if o.z ~= z then d.ZIndex = z o.z = z end
     if not o.v then d.Visible = true o.v = true end
 end
+Draw.image = image
 
 -- text with its top-left at the ascent line
 local function text(x, y, s, style, col, a, limit)
@@ -581,6 +962,7 @@ local function text(x, y, s, style, col, a, limit)
     if s == "" then return end
     if limit and limit <= 0 then return end
     local lim = limit and floor(limit) or nil
+    if Draw.v3 then return V3.text(image, snap(x), y, s, style, col, a, lim) end
     local key = "t\0" .. style .. "\0" .. col .. "\0" .. (lim or "") .. "\0" .. s
     image(key, function() return buildText(s, style, col, lim) end, snap(x), y, a)
 end
@@ -600,13 +982,13 @@ end
 local function destroyDrawings()
     Draw.dead = true
     local list = {}
-    for _, pool in ipairs({ Draw.sq, Draw.ci, Draw.li }) do
+    for _, pool in ipairs({ Draw.sq, Draw.qu, Draw.ci, Draw.li }) do
         for _, o in ipairs(pool) do list[#list + 1] = o.d end
     end
     for _, set in pairs(Draw.sets) do
         for i = 1, #set do list[#list + 1] = set[i].d end
     end
-    Draw.sq, Draw.ci, Draw.li, Draw.sets = {}, {}, {}, {}
+    Draw.sq, Draw.qu, Draw.ci, Draw.li, Draw.sets = {}, {}, {}, {}, {}
     for _, d in ipairs(list) do pcall(function() d.Visible = false end) end
     task.spawn(function()
         task.wait(0.3)
@@ -645,6 +1027,13 @@ end
 
 local function gradRect(x, y, w, h, r, c0, c1, dir, a, corners)
     if w <= 0 or h <= 0 then return end
+    if Draw.v3 then
+        if w > 24 or h > 24 then return V3.grad(x, y, w, h, c0, 1, c1, 1, dir, a, r, corners) end
+        return V3.sprite(image, sfmt("g3\0%g\0%g\0%g\0%d\0%d\0%s\0%s", w, h, r, c0, c1, dir, corners or ""),
+            x + w * 0.5, y + h * 0.5, w, h, a, 2, function(u, v)
+                return mix(c0, c1, sat(dir == "h" and u / w or v / h)), sat(0.5 - sdRound(u, v, w, h, r, corners) * 2)
+            end)
+    end
     local key = sfmt("g\0%g\0%g\0%g\0%d\0%d\0%s\0%s", w, h, r, c0, c1, dir, corners or "")
     image(key, gradImage(w, h, r, c0, c1, dir, corners), x, y, a)
 end
@@ -664,6 +1053,7 @@ end
 local function ramp(x, y, w, h, c0, a0, c1, a1, dir, a)
     w, h = snap(w), snap(h)
     if w <= 0 or h <= 0 then return end
+    if Draw.v3 then return V3.grad(x, y, w, h, c0, a0, c1, a1, dir, a) end
     local n = dir == "h" and w or h
     local key = sfmt("r\0%d\0%g\0%d\0%g\0%s\0%d", c0, a0, c1, a1, dir, n)
     image(key, rampImage(c0, a0, c1, a1, dir, n), x, y, a, w, h)
@@ -703,6 +1093,7 @@ local function glow(x, y, w, h, r, col, a, size, ox, oy)
     ox, oy = ox or 0, oy or 0
     x, y = x + ox, y + oy
     r = min(r, w * 0.5, h * 0.5)
+    if Draw.v3 then return V3.glow(x, y, w, h, r, col, a, size) end
     local ix0, iy0 = floor(x - size), floor(y - size)
     local ix1, iy1 = ceil(x + w + size), ceil(y + h + size)
     local gw, gh = ix1 - ix0, iy1 - iy0
@@ -751,7 +1142,39 @@ end
 -- centred like IconAtlas::Draw
 local function icon(name, cx, cy, col, a)
     local m = Icons[name] or Icons.list
+    if Draw.v3 then
+        return V3.sprite(image, "ic\0" .. name .. "\0" .. col, floor(cx - m.w * 0.5 + 0.5) + m.w * 0.5, floor(cy - m.h * 0.5 + 0.5) + m.h * 0.5,
+            m.w, m.h, a, 1, V3.mask(m.al, m.w, m.h, col))
+    end
     image("ic\0" .. name .. "\0" .. col, maskImage(m, col), floor(cx - m.w * 0.5 + 0.5), floor(cy - m.h * 0.5 + 0.5), a)
+end
+
+-- 3D star: the same outline sampled through the sprite shear
+function V3.star(x, y, radius, rot, id, a)
+    local size = ceil(radius * 2) + 2
+    local c, pts = size * 0.5, nil
+    V3.sprite(image, sfmt("st3\0%g\0%d", radius, id), x, y, size, size, a, 1.5, function(u, v)
+        if not pts then
+            pts = {}
+            for i = 0, 9 do
+                local r = (i % 2 == 1) and radius * 0.47 or radius
+                local ang = rot - pi * 0.5 + i * pi / 5
+                pts[i + 1] = { c + cos(ang) * r, c + sin(ang) * r }
+            end
+        end
+        local n = 0
+        for s = 0, 3 do
+            local px, py = u + (s % 2 - 0.5) * 0.33, v + (floor(s / 2) - 0.5) * 0.33
+            local odd, j = false, 10
+            for i = 1, 10 do
+                local xi, yi, xj, yj = pts[i][1], pts[i][2], pts[j][1], pts[j][2]
+                if (yi > py) ~= (yj > py) and px < (xj - xi) * (py - yi) / (yj - yi) + xi then odd = not odd end
+                j = i
+            end
+            if odd then n = n + 1 end
+        end
+        return 0xFFFFFF, n / 4
+    end)
 end
 
 -- five-pointed star (draw::Star), 4x4 supersampled
@@ -808,6 +1231,38 @@ local function checkerImage(w, h, cell)
     end
 end
 
+-- picker strips in 3D: hue column and alpha checkerboard
+function V3.hue(x, y, w, h)
+    for i = 1, 6 do V3.grad(x, y + h * (i - 1) / 6, w, h / 6, HUE[i], 1, HUE[i + 1], 1, "v", 1) end
+end
+
+-- saturation / value square as overlapping solid cells (stacked translucent ramps show joints)
+function V3.satval(x, y, size, hue)
+    local n = 24
+    local st = size / n
+    V3.cells = (V3.cells or 0) + (V3.hueAt ~= hue and n * n or 0)
+    V3.hueAt = hue
+    if V3.cells > 20000 then
+        V3.cells = 0
+        for k in pairs(C3) do C3[k] = nil end
+    end
+    for j = 0, n - 1 do
+        for i = 0, n - 1 do
+            rect(x + i * st, y + j * st, min(st + 1.5, size - i * st), min(st + 1.5, size - j * st), hsv(hue, i / (n - 1), 1 - j / (n - 1)), 1)
+        end
+    end
+end
+
+function V3.checker(x, y, w, h, cell)
+    rect(x, y, w, h, 0xC8C8C8, 1)
+    for j = 0, ceil(h / cell) - 1 do
+        for i = (j + 1) % 2, ceil(w / cell) - 1, 2 do
+            local px, py = i * cell, j * cell
+            rect(x + px, y + py, min(cell, w - px), min(cell, h - py), 0x8C8C8C, 1)
+        end
+    end
+end
+
 ---------------------------------------------------------------- input
 
 local I = { mx = 0, my = 0, m1 = false, m2 = false, active = true, keys = {} }
@@ -821,6 +1276,7 @@ local function pollInput()
     end
     local px, py = I.mx, I.my
     if mouseObj then I.mx, I.my = mouseObj.X or 0, mouseObj.Y or 0 end
+    V3.mouse(I)
     I.moved = px ~= I.mx or py ~= I.my
     local d1 = I.active and ismouse1pressed() == true
     local d2 = I.active and ismouse2pressed() == true
@@ -1931,6 +2387,11 @@ function W.slider(e, x, y, w)
     local fw = floor(w * shown)
     if fw >= 1 then
         glow(x, ty, fw, th, tr, P.accent, 0.22 + 0.1 * hot, 6)
+        if Draw.v3 then
+            V3.grad(x, ty, fw, th, P.accent, 1, mix(P.accent, P.accent_end, fw / w), 1, "h", 1)
+            endScope(prev)
+            return y + h * 0.5
+        end
         local key = sfmt("sf\0%d\0%d\0%d\0%d\0%g", w, fw, P.accent, P.accent_end, tr)
         image(key, function()
             return pngFrom(fw, th, function(px, py)
@@ -2393,20 +2854,24 @@ local function drawPicker(p)
     end
 
     -- saturation / value square: hue fill, white->clear across, clear->black down
-    rect(sx, sy, sv, sv, hsv(hue, 1, 1), 1)
-    ramp(sx, sy, sv, sv, 0xFFFFFF, 1, 0xFFFFFF, 0, "h", 1)
-    ramp(sx, sy, sv, sv, 0x000000, 0, 0x000000, 1, "v", 1)
+    if Draw.v3 then
+        V3.satval(sx, sy, sv, hue)
+    else
+        rect(sx, sy, sv, sv, hsv(hue, 1, 1), 1)
+        ramp(sx, sy, sv, sv, 0xFFFFFF, 1, 0xFFFFFF, 0, "h", 1)
+        ramp(sx, sy, sv, sv, 0x000000, 0, 0x000000, 1, "v", 1)
+    end
     -- hue strip
-    image("hue\0" .. sv, hueImage(sv), hx, sy, 1, bar, sv)
+    if Draw.v3 then V3.hue(hx, sy, bar, sv) else image("hue\0" .. sv, hueImage(sv), hx, sy, 1, bar, sv) end
     -- alpha strip + swatch
     local cell = floor(bar * 0.5 + 0.5)
     if cp.alpha then
-        image("chk\0" .. sv .. "\0" .. bar, checkerImage(sv, bar, cell), sx, ay, 1)
+        if Draw.v3 then V3.checker(sx, ay, sv, bar, cell) else image("chk\0" .. sv .. "\0" .. bar, checkerImage(sv, bar, cell), sx, ay, 1) end
         ramp(sx, ay, sv, bar, cv.c, 0, cv.c, 1, "h", 1)
     else
         rect(sx, ay, sv, bar, cv.c, 1)
     end
-    image("chk\0" .. bar .. "\0" .. bar, checkerImage(bar, bar, cell), hx, ay, 1)
+    if Draw.v3 then V3.checker(hx, ay, bar, bar, cell) else image("chk\0" .. bar .. "\0" .. bar, checkerImage(bar, bar, cell), hx, ay, 1) end
     rect(hx, ay, bar, bar, cv.c, cv.a)
 
     -- handles
@@ -2873,11 +3338,12 @@ local function drawRibbons(bx, by, bw, bh)
             local j = min(i + 2, RIB_SEG)
             line(pts[i][1], pts[i][2], pts[j][1], pts[j][2], 0xFFFFFF, 0.07, 6)
         end
-        for i = 0, RIB_SEG - 1 do
-            line(echo[i][1], echo[i][2], echo[i + 1][1], echo[i + 1][2], 0xFFFFFF, 0.16, 1)
+        local k = Draw.v3 and 2 or 1
+        for i = 0, RIB_SEG - 1, k do
+            line(echo[i][1], echo[i][2], echo[i + k][1], echo[i + k][2], 0xFFFFFF, 0.16, 1)
         end
-        for i = 0, RIB_SEG - 1 do
-            line(pts[i][1], pts[i][2], pts[i + 1][1], pts[i + 1][2], 0xFFFFFF, 0.36, 1.2)
+        for i = 0, RIB_SEG - 1, k do
+            line(pts[i][1], pts[i][2], pts[i + k][1], pts[i + k][2], 0xFFFFFF, 0.36, 1.2)
         end
         for _, s in ipairs(rb.sparks) do
             if s[1] > bx + 1 and s[1] < bx + bw - 1 then circle(s[1], s[2], 0.85, 0xFFFFFF, s[3]) end
@@ -2903,7 +3369,8 @@ local function drawStars(bandL, bandR, by, bh)
             local fx = floor((px - ix) * 4) / 4
             local fy = floor((py - iy) * 4) / 4
             local key = sfmt("st\0%g\0%d\0%g\0%g", radius, rq, fx, fy)
-            image(key, starImage(radius, rq * (pi * 2 / 5) / 8, fx, fy), ix, iy, a)
+            if Draw.v3 then V3.star(px, py, radius, rq * (pi * 2 / 5) / 8, rq, a)
+            else image(key, starImage(radius, rq * (pi * 2 / 5) / 8, fx, fy), ix, iy, a) end
         end
     end
 end
@@ -2911,6 +3378,11 @@ end
 -- title gradient: rounded ends built at the real colours, the middle stretched
 local function titleBar(x, y, w, h)
     local r = M.window_rounding
+    if Draw.v3 then
+        V3.grad(x, y, w, h, P.title_left, 1, P.title_right, 1, "h", 1, r, "top")
+        V3.grad(x, y + 1, w, h - 1, 0xFFFFFF, 0.05, 0x000000, 0.05, "v", 1)
+        return
+    end
     local cap = 8
     local pk = P.key
     local function piece(side)
@@ -3078,6 +3550,12 @@ function Window:render()
 
     glow(x, y, w, h, M.window_rounding, 0x000000, 0.30, M.window_shadow)
     rect(x, y, w, h, P.window_bg, 1, M.window_rounding)
+    -- from behind the sheet is just its plain back
+    if Draw.v3 and V3.back then
+        titleBar(x, y, w, M.title_h)
+        Draw.alpha = pa
+        return
+    end
     self:drawTitle(x, y, w)
 
     local cx0, cy0 = x + M.pad_x, y + M.title_h + M.pad_y
@@ -3128,6 +3606,12 @@ function Window:IsOpen() return self.open end
 function Window:SetKey(k) self.key = toVk(k) end
 function Window:SetUser(name, plan) if name then self.user = tostring(name) end if plan then self.plan = tostring(plan) end end
 function Window:SetTitle(s) self.title = tostring(s) end
+
+-- 3D mode: the menu stands in the world where the camera was looking when it opened
+function Library:Set3D(v)
+    V3.next = v and true or false
+end
+function Library:Is3D() if V3.next ~= nil then return V3.next end return V3.want end
 
 function Library:Window(o)
     o = o or {}
@@ -3554,6 +4038,7 @@ local function frameStep()
     DT = dt
     TIME = TIME + dt
     if dt > 0 then FPS.v = FPS.v + (1 / dt - FPS.v) * min(1, dt * 2) end
+    V3.update()
     pollInput()
 
     local win = Library.Windows[1]
@@ -3576,7 +4061,21 @@ local function frameStep()
         end
     end
     processBinds()
-    if Library.FreeMouse then freeMouseSync(menuOpen) end
+    -- switching waits for the mouse button: the sheet moves the layout under the cursor, which
+    -- would drag the very slider that switched it
+    if V3.next ~= nil and not I.m1 then
+        if V3.next ~= V3.want then V3.want, V3.placed, V3.ready = V3.next, false, false end
+        V3.next = nil
+    end
+    -- in 3D the crosshair is the cursor, so first person stays locked
+    if Library.FreeMouse then freeMouseSync(menuOpen and not V3.want) end
+    if V3.want and win then
+        if not win.open and win.openT <= 0 then
+            V3.placed, V3.ready = false, false
+        elseif win.open and not V3.placed then
+            V3.place(win.x + win.w * 0.5, win.y + win.h * 0.5, max(8, (camZoom() or 0) + 1))
+        end
+    end
 
     -- which layer is under the mouse (popup rects are from last frame)
     local hd = -1
@@ -3621,6 +4120,9 @@ local function frameStep()
     Draw.alpha = 1
     Draw.clip = nil
     UI.depth = 0
+    -- HUD pieces stay flat on the screen and use the real cursor
+    local sheetX, sheetY = I.mx, I.my
+    I.mx, I.my = I.rx, I.ry
     if Library.BindsList then drawBindsList() end
     if Library.Watermark then drawWatermark() end
     for _, ov in ipairs(Library.overlays) do
@@ -3630,6 +4132,8 @@ local function frameStep()
             warn("[astral] overlay error: " .. tostring(err))
         end
     end
+    I.mx, I.my = sheetX, sheetY
+    Draw.v3 = V3.want and V3.ready
     for _, w in ipairs(Library.Windows) do w:render() end
     if not win or not win.open then closeFrom(1) end
     -- popups, in opening order; each may open a deeper one
@@ -3651,6 +4155,11 @@ local function frameStep()
     Draw.alpha = 1
     if not UI.hotSeen then UI.hot = nil end
     if UI.hot then drawTooltip() end
+    Draw.v3 = false
+    if V3.want and V3.ready and menuOpen and (camZoom() or 9) < 1 then
+        circle(I.rx, I.ry, 3, 0x000000, 0.5)
+        circle(I.rx, I.ry, 2, P.accent, 1)
+    end
     drawEnd()
     if not UI.wheelUsed then wheelLeave() end
     if I.m1r then UI.active = nil end
@@ -3660,6 +4169,7 @@ local function step()
     if Library.Unloaded then return end
     local ok, err = pcall(frameStep)
     if not ok then
+        Draw.v3 = false
         Library.errors = (Library.errors or 0) + 1
         if Library.errors <= 3 then warn("[astral] frame error: " .. tostring(err)) end
     end

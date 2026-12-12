@@ -99,6 +99,10 @@ with `item:GetFor("Snipers")` / `item:SetFor("Snipers", v)`. Configs save every 
   jumps to the first tab / page with a hit; `win:SetSearch(s)` sets it from code.
 - `Astral.Watermark`, `Astral.BindsList`, `Astral:AddOverlay(fn(painter))`.
 - `Astral:SetAccent("Salmon" | "Crimson" | "Sunset")` or `Astral:SetAccent("Custom", start, finish)`.
+- `Astral:Set3D(true)` stands the menu in the world where you were looking when it opened (reopen it
+  to bring it back in front of you); `Astral:Is3D()` reads it. Every widget and popup works in
+  perspective, with the cursor or, in first person, the crosshair. The watermark and binds list stay
+  flat, and walls don't hide the menu (Drawings are always on top).
 - `Astral:SaveConfig(name)`, `LoadConfig`, `DeleteConfig`, `ListConfigs` (in `workspace/astral/configs`),
   `ExportConfig()` / `ImportConfig(s)` for the clipboard.
 - `Astral:Unload()` removes everything; running the library again replaces the old copy.
