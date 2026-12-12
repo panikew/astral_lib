@@ -493,13 +493,46 @@ function V3.unproj(X, Y)
     return nil
 end
 
+-- a convex sheet quad. Corners behind the camera are cut off at the near plane, so walking up
+-- to the menu or past it never drops a whole piece.
 function V3.quad(x1, y1, x2, y2, x3, y3, x4, y4, c, op)
     if op <= 0.003 or not V3.ready then return end
-    x1, y1 = V3.proj(x1, y1)
-    x2, y2 = V3.proj(x2, y2)
-    x3, y3 = V3.proj(x3, y3)
-    x4, y4 = V3.proj(x4, y4)
-    if not (x1 and x2 and x3 and x4) then return end
+    local g, h, i, near = V3.g, V3.h, V3.i, 0.1
+    local z1, z2, z3, z4 = g * x1 + h * y1 + i, g * x2 + h * y2 + i, g * x3 + h * y3 + i, g * x4 + h * y4 + i
+    local A, B, C, D, E, F = V3.a, V3.b, V3.c, V3.d, V3.e, V3.f
+    if z1 >= near and z2 >= near and z3 >= near and z4 >= near then
+        return V3.emit((A * x1 + B * y1 + C) / z1, (D * x1 + E * y1 + F) / z1, (A * x2 + B * y2 + C) / z2, (D * x2 + E * y2 + F) / z2,
+            (A * x3 + B * y3 + C) / z3, (D * x3 + E * y3 + F) / z3, (A * x4 + B * y4 + C) / z4, (D * x4 + E * y4 + F) / z4, c, op)
+    end
+    if z1 < near and z2 < near and z3 < near and z4 < near then return end
+    local src = { x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4 }
+    local px, py = {}, {}
+    local function put(x, y, z)
+        px[#px + 1], py[#py + 1] = (A * x + B * y + C) / z, (D * x + E * y + F) / z
+    end
+    for k = 0, 3 do
+        local n = (k + 1) % 4
+        local x, y, z = src[k * 3 + 1], src[k * 3 + 2], src[k * 3 + 3]
+        local u, v, w = src[n * 3 + 1], src[n * 3 + 2], src[n * 3 + 3]
+        if z >= near then put(x, y, z) end
+        if (z >= near) ~= (w >= near) then
+            local t = (near - z) / (w - z)
+            put(lerp(x, u, t), lerp(y, v, t), near)
+        end
+    end
+    local n = #px
+    if n < 3 then return end
+    local l = min(n, 4)
+    V3.emit(px[1], py[1], px[2], py[2], px[3], py[3], px[l], py[l], c, op)
+    if n == 5 then
+        -- solid pieces overlap so the split doesn't show
+        local m = op >= 0.99 and 3 or 4
+        V3.emit(px[1], py[1], px[m], py[m], px[4], py[4], px[5], py[5], c, op)
+    end
+end
+
+function V3.emit(x1, y1, x2, y2, x3, y3, x4, y4, c, op)
+    if max(x1, x2, x3, x4) < 0 or max(y1, y2, y3, y4) < 0 or min(x1, x2, x3, x4) > V3.vw or min(y1, y2, y3, y4) > V3.vh then return end
     -- soft edges need one winding, and the sheet's is reversed from behind
     if V3.back then x2, y2, x4, y4 = x4, y4, x2, y2 end
     local n = Draw.nqu + 1
@@ -1337,7 +1370,18 @@ function V3.satval(x, y, size, hue)
     end
 end
 
-function V3.checker(x, y, w, h, cell)
+-- with `col`, the strip fades into it from left to right
+function V3.checker(x, y, w, h, cell, col)
+    if col then
+        for j = 0, ceil(h / cell) - 1 do
+            for i = 0, ceil(w / cell) - 1 do
+                local px, py = i * cell, j * cell
+                rect(x + px, y + py, min(cell + 1.5, w - px), min(cell + 1.5, h - py),
+                    mix((i + j) % 2 == 1 and 0x8C8C8C or 0xC8C8C8, col, min(1, (px + cell * 0.5) / w)), 1)
+            end
+        end
+        return
+    end
     rect(x, y, w, h, 0xC8C8C8, 1)
     for j = 0, ceil(h / cell) - 1 do
         for i = (j + 1) % 2, ceil(w / cell) - 1, 2 do
@@ -2950,8 +2994,12 @@ local function drawPicker(p)
     -- alpha strip + swatch
     local cell = floor(bar * 0.5 + 0.5)
     if cp.alpha then
-        if Draw.v3 then V3.checker(sx, ay, sv, bar, cell) else image("chk\0" .. sv .. "\0" .. bar, checkerImage(sv, bar, cell), sx, ay, 1) end
-        ramp(sx, ay, sv, bar, cv.c, 0, cv.c, 1, "h", 1)
+        if Draw.v3 then
+            V3.checker(sx, ay, sv, bar, cell, cv.c)
+        else
+            image("chk\0" .. sv .. "\0" .. bar, checkerImage(sv, bar, cell), sx, ay, 1)
+            ramp(sx, ay, sv, bar, cv.c, 0, cv.c, 1, "h", 1)
+        end
     else
         rect(sx, ay, sv, bar, cv.c, 1)
     end
