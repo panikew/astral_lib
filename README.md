@@ -110,6 +110,32 @@ with `item:GetFor("Snipers")` / `item:SetFor("Snipers", v)`. Configs save every 
 The mouse wheel is read from the camera zoom (Matcha has no wheel input) and the zoom is put
 back afterwards; in first person the menu frees the cursor while open (`Astral.FreeMouse`).
 
+## Loader
+
+`astral_loader.lua` is a small launcher window: boot spinner, a list of scripts, a loading screen,
+then it closes and runs the one you picked.
+
+```lua
+loadstring(httpget("https://raw.githubusercontent.com/panikew/astral_lib/main/astral_loader.lua"))()
+```
+
+Set `_G.AstralLoaderConfig` first to change the title and the list:
+
+```lua
+_G.AstralLoaderConfig = {
+    Title = "Astral",
+    Games = {
+        { Name = "My script", Icon = "icon.png", File = "my_script.lua", Url = "https://example.com/my_script.lua" },
+        { Name = "Inline", Run = function() print("hi") end },
+    },
+}
+```
+
+`File` (workspace) is tried before `Url`; `Run` replaces both. `Icon` and `Logo` take an image file
+from the workspace. `WaitTime` and `LoadTime` set the length of the loading screen in seconds.
+Enter starts the first row, Escape closes the window. It is a single file:
+edit it and run it. `build_loader.ps1` is optional and only re-bakes the fonts and images inside it.
+
 ## Build (optional)
 
 `build.ps1` re-bakes the glyphs and icons (Inter is read from an Astral-Remake checkout's
