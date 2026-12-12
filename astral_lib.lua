@@ -1118,7 +1118,8 @@ local function textTop(x, y, s, style, col, a, limit)
     text(x, snap(y - Font[style].capTop), s, style, col, a, limit)
 end
 
--- hide now, remove later: removing visible Drawings at once can crash Matcha
+-- hide now, remove later: removing Drawings that are still on screen crashes Matcha. Counted in
+-- frames, since a hitch (the new copy loading) can eat any wait in seconds
 local function destroyDrawings()
     Draw.dead = true
     local list = {}
@@ -1130,10 +1131,20 @@ local function destroyDrawings()
     end
     Draw.sq, Draw.qu, Draw.ci, Draw.li, Draw.sets = {}, {}, {}, {}, {}
     for _, d in ipairs(list) do pcall(function() d.Visible = false end) end
-    task.spawn(function()
-        task.wait(0.3)
-        for _, d in ipairs(list) do pcall(function() d:Remove() end) end
-    end)
+    -- the library's own frame connection runs this until it returns true
+    local frames, at = 0, 0
+    local batch = max(6, ceil(#list / 60))
+    Draw.clean = function()
+        frames = frames + 1
+        if frames < 15 then return false end
+        for _ = 1, batch do
+            at = at + 1
+            local d = list[at]
+            if not d then return true end
+            pcall(function() d:Remove() end)
+        end
+        return false
+    end
 end
 
 ---------------------------------------------------------------- generated shapes
@@ -4316,7 +4327,14 @@ local function frameStep()
 end
 
 local function step()
-    if Library.Unloaded then return end
+    if Library.Unloaded then
+        if Draw.clean and Draw.clean() then
+            Draw.clean = nil
+            -- never from inside the event itself
+            task.spawn(function() task.wait(0.1) pcall(function() conn:Disconnect() end) end)
+        end
+        return
+    end
     local ok, err = pcall(frameStep)
     if not ok then
         Draw.v3 = false
@@ -4328,7 +4346,6 @@ end
 function Library:Unload()
     if self.Unloaded then return end
     self.Unloaded = true
-    if conn then pcall(function() conn:Disconnect() end) end
     for _, b in ipairs(Binds) do pcall(applyBind, b, false) end
     wheelLeave()
     if FM.out > 0 and mousescroll then pcall(mousescroll, FM.out) FM.out = 0 end
