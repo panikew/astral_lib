@@ -396,7 +396,8 @@ local function drawEnd()
     end
     if frame % 300 == 0 then
         for key, set in pairs(Draw.sets) do
-            if frame - set.frame > 600 then
+            -- 3D sprites come back whenever the view turns back, so they stay longer
+            if frame - set.frame > (set.keep or 600) then
                 for i = 1, #set do
                     local d = set[i].d
                     pcall(function() d.Visible = false end)
@@ -405,7 +406,7 @@ local function drawEnd()
                 Draw.sets[key] = nil
             end
         end
-        if Draw.dataCount > 1500 then
+        if Draw.dataCount > 8000 then
             local n = 0
             for key in pairs(Draw.data) do
                 local set = Draw.sets[key]
@@ -433,7 +434,7 @@ end
 -- filled Quads, text / icons / small round shapes become sprites baked with the local shear
 -- (Images can be scaled but not skewed), and the mouse is mapped back onto the sheet.
 
-local V3 = { want = false, placed = false, ready = false, vars = {}, nvars = 0, spent = 0, BUDGET = 0.0015 }
+local V3 = { want = false, placed = false, ready = false, srcs = {}, nvars = 0, gen = 0, spent = 0, BUDGET = 0.009 }
 
 -- stand the sheet in front of the camera, facing it, centred on the layout point cx, cy
 function V3.place(cx, cy, dist)
@@ -474,6 +475,9 @@ function V3.update()
     V3.a, V3.b, V3.c = hw * g + focal * xa, hw * h + focal * xb, hw * i + focal * xc
     V3.d, V3.e, V3.f = hh * g - focal * ya, hh * h - focal * yb, hh * i - focal * yc
     V3.g, V3.h, V3.i = g, h, i
+    V3.moving = abs(g - (V3.g0 or 0)) + abs(h - (V3.h0 or 0)) + abs(i - (V3.i0 or 0)) / 600 > 1e-6
+    V3.g0, V3.h0, V3.i0 = g, h, i
+    V3.vw, V3.vh = vp.X, vp.Y
     V3.back = dx * V3.nx + dy * V3.ny + dz * V3.nz <= 0
     V3.ready = true
 end
@@ -634,46 +638,156 @@ function V3.glow(x, y, w, h, r, col, a, size)
     end
 end
 
+-- Sprites are baked while the view turns, so they go through a buffer and skip the chunk CRCs
+-- (nearly all the cost of an image, and never checked). The Adler sum does matter, a wrong one
+-- loses the last rows, so it is summed per pixel on the way.
+function V3.encode(w, h, col, al)
+    local r, g, b = chan(col)
+    local base = r + g * 256 + b * 65536
+    local stride = w * 4 + 1
+    local n = stride * h
+    local buf = buffer.create(n)
+    local k = 0
+    local sa, sb, pa, pb = 1, 0, r + g + b, r * 4 + g * 3 + b * 2
+    for y = 0, h - 1 do
+        local at = y * stride + 1
+        sb = sb + sa
+        for x = 0, w - 1 do
+            k = k + 1
+            local v = al[k]
+            buffer.writeu32(buf, at + x * 4, base + v * 16777216)
+            sb = sb + sa * 4 + pb + v
+            sa = sa + pa + v
+        end
+    end
+    return "\137PNG\r\n\26\n\0\0\0\13IHDR" .. be32(w) .. be32(h) .. "\8\6\0\0\0\0\0\0\0"
+        .. be32(n + 11) .. "IDAT\120\1\1" .. schar(n % 256, floor(n / 256), 255 - n % 256, 255 - floor(n / 256))
+        .. buffer.tostring(buf) .. be32(sb % 65521 * 65536 + sa % 65521) .. "\0\0\0\0\0\0\0\0IEND\0\0\0\0"
+end
+
+-- sprite source: an alpha mask of mw x mh pixels at `ms` pixels per layout px, kept with a clear
+-- border so sampling needs no edge tests
+function V3.source(id, al, mw, mh, ms)
+    local src = { id = id, mw = mw, mh = mh, ms = ms, w = mw / ms, h = mh / ms, shapes = {}, vars = {}, gen = V3.gen }
+    local pad, s = {}, mw + 3
+    for i = 1, s * (mh + 3) do pad[i] = 0 end
+    for y = 0, mh - 1 do
+        for x = 0, mw - 1 do pad[(y + 1) * s + x + 2] = al[y * mw + x + 1] end
+    end
+    src.al = pad
+    return src
+end
+
+-- sampled source for round shapes: cover(u, v) -> 0..1 in layout pixels, made once
+function V3.shape(id, w, h, ms, cover)
+    local src = V3.srcs[id]
+    if not src then
+        local mw, mh, al = ceil(w * ms), ceil(h * ms), {}
+        for y = 0, mh - 1 do
+            for x = 0, mw - 1 do al[y * mw + x + 1] = floor(sat(cover((x + 0.5) / ms, (y + 0.5) / ms)) * 255 + 0.5) end
+        end
+        src = V3.source(id, al, mw, mh, ms)
+        V3.srcs[id] = src
+    end
+    return src
+end
+
+-- the mask sheared and resampled for one variant
+function V3.warp(src, v)
+    local al, mw, mh, ms, s = src.al, src.mw, src.mh, src.ms, src.mw + 3
+    local bw, bh, sx, sy = v.w, v.h, v.sx, v.sy
+    local det = max(1 - sx * sy, 0.08)
+    local nx, ny = min(3, max(1, ceil(ms / v.qx - 0.01))), min(3, max(1, ceil(ms / v.qy - 0.01)))
+    local ux, vx = ms / (v.qx * det), -sy * ms / (v.qx * det)
+    local uy, vy = -sx * ms / (v.qy * det), ms / (v.qy * det)
+    local out = {}
+    local scale = 1 / (nx * ny)
+    for i = 1, bw * bh do out[i] = 0 end
+    for j = 1, ny do
+        for i = 1, nx do
+            local ox, oy = (i - 0.5) / nx - bw * 0.5, (j - 0.5) / ny - bh * 0.5
+            local U0, V0 = ux * ox + uy * oy + mw * 0.5 - 0.5, vx * ox + vy * oy + mh * 0.5 - 0.5
+            local k = 0
+            for _ = 1, bh do
+                local U, V = U0, V0
+                for _ = 1, bw do
+                    k = k + 1
+                    if U > -1 and V > -1 and U < mw and V < mh then
+                        local x, y = floor(U), floor(V)
+                        local fx, fy = U - x, V - y
+                        local p = (y + 1) * s + x + 2
+                        local a, c = al[p], al[p + s]
+                        a = a + (al[p + 1] - a) * fx
+                        c = c + (al[p + s + 1] - c) * fx
+                        out[k] = out[k] + a + (c - a) * fy
+                    end
+                    U, V = U + ux, V + vx
+                end
+                U0, V0 = U0 + uy, V0 + vy
+            end
+        end
+    end
+    for i = 1, bw * bh do out[i] = floor(out[i] * scale + 0.5) end
+    return out
+end
+
 -- bake resolution for an axis drawn at `k` screen px per layout px: Images have no mipmaps,
 -- so small ones are baked small instead of being squeezed
-V3.RES = { 0.3, 0.4, 0.55, 0.75, 1, 1.4, 2 }
+V3.RES = { 0.35, 0.6, 1, 1.5, 2 }
 function V3.res(k, cap)
     for i, v in ipairs(V3.RES) do
         if v >= cap then return cap, i end
-        if v >= k * 0.95 then return v, i end
+        if v >= k * 0.8 then return v, i end
     end
     return cap, #V3.RES
 end
 
+V3.NEAR = { { 0, 1 }, { 0, -1 }, { 1, 0 }, { -1, 0 }, { 1, 1 }, { -1, -1 }, { 1, -1 }, { -1, 1 } }
 function V3.free(v)
     local s = v and Draw.data[v.key] and Draw.sets[v.key]
     return s and #s > (s.frame == Draw.frame and s.n or 0)
 end
 
--- w x h picture centred on cx, cy. sample(u, v) -> colour, alpha in layout pixels. The shear is
--- quantised so variants get reused; past the frame budget the last baked variant stands in.
-function V3.sprite(img, key, cx, cy, w, h, a, ss, sample)
+-- source centred on cx, cy in one colour. The shear is quantised so variants get reused.
+function V3.sprite(img, src, col, cx, cy, a)
+    local w, h = src.w, src.h
     local cl = Draw.clip
     if cl and (cx - w * 0.5 < cl[1] - 1 or cy - h * 0.5 < cl[2] - 1 or cx + w * 0.5 > cl[3] + 1 or cy + h * 0.5 > cl[4] + 1) then return end
     if not V3.ready then return end
     local X, Y, xu, xv, yu, yv = V3.jac(cx, cy)
-    if not X or xu <= 0.02 or yv <= 0.02 then return end
-    local kx = clamp(floor(xv / xu * 10 + 0.5), -9, 9)
-    local ky = clamp(floor(yu / yv * 10 + 0.5), -9, 9)
-    local set = V3.vars[key]
+    if not X or xu <= 0.06 or yv <= 0.06 then return end
+    local ex, ey = (w * xu + h * abs(xv)) * 0.5 + 2, (h * yv + w * abs(yu)) * 0.5 + 2
+    if X + ex < 0 or Y + ey < 0 or X - ex > V3.vw or Y - ey > V3.vh then return end
+    local qx, lx = V3.res(xu, src.ms)
+    local qy, ly = V3.res(yv, src.ms)
+    -- a narrow axis hides shear error, so its steps get wider
+    local px, py = xu < 0.35 and 0.3 or xu < 0.6 and 0.2 or 0.1, yv < 0.35 and 0.3 or yv < 0.6 and 0.2 or 0.1
+    local kx = clamp(floor(xv / xu / px + 0.5) * floor(px * 10 + 0.5), -30, 30)
+    local ky = clamp(floor(yu / yv / py + 0.5) * floor(py * 10 + 0.5), -30, 30)
+    local res = lx * 8 + ly
+    local id = ((kx + 33) * 67 + ky + 33) * 64 + res
+    if src.gen ~= V3.gen then src.gen, src.vars = V3.gen, {} end
+    local set = src.vars[col]
     if not set then
-        if V3.nvars > 4000 then V3.vars, V3.nvars = {}, 0 end
-        set = {}
-        V3.vars[key] = set
+        -- animated colours would pile up here
         V3.nvars = V3.nvars + 1
+        if V3.nvars > 3000 then V3.nvars, V3.gen = 0, V3.gen + 1 end
+        set = {}
+        src.vars[col] = set
     end
-    local qx, lx = V3.res(xu, ss)
-    local qy, ly = V3.res(yv, ss)
-    local id = ((kx + 9) * 19 + ky + 9) * 64 + lx * 8 + ly
     local v = set[id]
-    -- a variant is free to draw when it is baked and has a spare Drawing. Out of budget, the
-    -- closest free one stands in until the camera settles.
-    if V3.spent > V3.BUDGET and not V3.free(v) then
+    local free = V3.free(v)
+    -- while the view moves a one-step neighbour is as good (well under a pixel off); the exact
+    -- one is made on the first still frame
+    if not free and V3.moving then
+        for i = 1, 8 do
+            local n = V3.NEAR[i]
+            local o = set[((kx + n[1] + 33) * 67 + ky + n[2] + 33) * 64 + res]
+            if o and V3.free(o) then v, free = o, true break end
+        end
+    end
+    if not free and V3.spent > V3.BUDGET then
+        -- only a hitch gets here: the closest ready variant covers this frame
         local best
         v = nil
         for _, o in pairs(set) do
@@ -683,62 +797,36 @@ function V3.sprite(img, key, cx, cy, w, h, a, ss, sample)
             end
         end
         if not v then return end
+        free = true
     end
     if not v then
-        do
-            local sx, sy = kx / 10, ky / 10
-            v = { key = "v\0" .. key .. "\0" .. id, sx = sx, sy = sy, qx = qx, qy = qy,
-                w = ceil((w + abs(sx) * h) * qx) + 2, h = ceil((h + abs(sy) * w) * qy) + 2 }
-            -- keep the pixel grid lined up with the source when nothing is resampled
-            if qx == 1 and sx == 0 and (v.w - w) % 2 ~= 0 then v.w = v.w + 1 end
-            if qy == 1 and sy == 0 and (v.h - h) % 2 ~= 0 then v.h = v.h + 1 end
-            set[id] = v
-        end
-    end
-    local function build()
-        local sx, sy, bw, bh = v.sx, v.sy, v.w, v.h
-        local det = 1 - sx * sy
-        local nx = v.qx < ss and min(4, ceil(ss / v.qx)) or 1
-        local ny = v.qy < ss and min(4, ceil(ss / v.qy)) or 1
-        local png = pngFrom(bw, bh, function(px, py)
-            local r, g, b, sum = 0, 0, 0, 0
-            for j = 1, ny do
-                local oy = (py + (j - 0.5) / ny - bh * 0.5) / v.qy
-                for i = 1, nx do
-                    local ox = (px + (i - 0.5) / nx - bw * 0.5) / v.qx
-                    local c, al = sample((ox - sx * oy) / det + w * 0.5, (oy - sy * ox) / det + h * 0.5)
-                    if nx * ny == 1 then return c, al end
-                    if al > 0 then
-                        local cr, cg, cb = chan(c)
-                        r, g, b, sum = r + cr * al, g + cg * al, b + cb * al, sum + al
-                    end
-                end
-            end
-            if sum <= 0 then return (sample(w * 0.5, h * 0.5)), 0 end
-            return rgb(r / sum, g / sum, b / sum), sum / (nx * ny)
-        end)
-        return png, 0, 0, bw, bh
+        local sx, sy = kx / 10, ky / 10
+        v = { id = id, key = "v\0" .. src.id .. "\0" .. col .. "\0" .. id, sx = sx, sy = sy, qx = qx, qy = qy,
+            w = ceil((w + abs(sx) * h) * qx) + 2, h = ceil((h + abs(sy) * w) * qy) + 2 }
+        -- keep the pixel grid lined up with the source when nothing is resampled
+        if qx == src.ms and kx == 0 and (v.w - src.mw) % 2 ~= 0 then v.w = v.w + 1 end
+        if qy == src.ms and ky == 0 and (v.h - src.mh) % 2 ~= 0 then v.h = v.h + 1 end
+        set[id] = v
     end
     local dw, dh = v.w / v.qx * xu, v.h / v.qy * yv
-    local t0 = not V3.free(v) and now()
     Draw.v3, Draw.clip = false, nil
-    img(v.key, build, X - dw * 0.5, Y - dh * 0.5, a, dw, dh)
+    if free then
+        img(v.key, nil, X - dw * 0.5, Y - dh * 0.5, a, dw, dh)
+    else
+        local t0 = now()
+        img(v.key, function()
+            local al = src.shapes[v.id]
+            if not al then
+                al = V3.warp(src, v)
+                src.shapes[v.id] = al
+            end
+            return V3.encode(v.w, v.h, col, al), 0, 0, v.w, v.h
+        end, X - dw * 0.5, Y - dh * 0.5, a, dw, dh)
+        V3.spent = V3.spent + now() - t0
+        local s = Draw.sets[v.key]
+        if s then s.keep = 3000 end
+    end
     Draw.v3, Draw.clip = true, cl
-    if t0 then V3.spent = V3.spent + now() - t0 end
-end
-
--- bilinear sampler over an alpha mask
-function V3.mask(al, w, h, col)
-    local function at(x, y)
-        if x < 0 or y < 0 or x >= w or y >= h then return 0 end
-        return al[y * w + x + 1] or 0
-    end
-    return function(u, v)
-        u, v = u - 0.5, v - 0.5
-        local x, y = floor(u), floor(v)
-        local fx, fy = u - x, v - y
-        return col, lerp(lerp(at(x, y), at(x + 1, y), fx), lerp(at(x, y + 1), at(x + 1, y + 1), fx), fy) / 255
-    end
 end
 
 function V3.text(img, x, y, s, style, col, a, limit)
@@ -756,10 +844,12 @@ function V3.text(img, x, y, s, style, col, a, limit)
         local g = glyph(f, c)
         if g.w > 0 then
             if limit and pen + g.x0 + g.w > limit + 1 then return end
-            g.keys = g.keys or {}
-            local k = g.keys[col]
-            if not k then k = style .. "\0" .. c .. "\0" .. col g.keys[col] = k end
-            V3.sprite(img, k, x + pen + g.x0 + g.w * 0.5, y + g.y0 + g.h * 0.5, g.w, g.h, a, 1, V3.mask(g.al, g.w, g.h, col))
+            local src = g.src
+            if not src then
+                src = V3.source(style .. "\0" .. c, g.al, g.w, g.h, 1)
+                g.src = src
+            end
+            V3.sprite(img, src, col, x + pen + g.x0 + g.w * 0.5, y + g.y0 + g.h * 0.5, a)
         end
         pen = pen + g.adv
     end
@@ -776,14 +866,13 @@ function V3.circle(img, draw, x, y, radius, c, a, filled, thick)
         return
     end
     local ring = filled == false and (thick or 1) * 0.5 or nil
-    local size = radius * 2 + 3
-    V3.sprite(img, sfmt("ci\0%g\0%d\0%g", radius, c, ring or 0), x, y, size, size, a, 2, function(u, v)
+    local size = ceil(radius * 2 + 2)
+    V3.sprite(img, V3.shape(sfmt("ci%g,%g", radius, ring or 0), size, size, 2, function(u, v)
         local d = sqrt((u - size * 0.5) ^ 2 + (v - size * 0.5) ^ 2) - radius
         if ring then d = abs(d) - ring end
-        return c, sat(0.5 - d * 2)
-    end)
+        return 0.5 - d * 2
+    end), c, x, y, a)
 end
-
 function V3.line(draw, x1, y1, x2, y2, c, a, thick)
     local X, Y, _, _, _, _, k = V3.jac(x1, y1)
     local X2, Y2 = V3.proj(x2, y2)
@@ -1046,11 +1135,7 @@ end
 local function gradRect(x, y, w, h, r, c0, c1, dir, a, corners)
     if w <= 0 or h <= 0 then return end
     if Draw.v3 then
-        if w > 24 or h > 24 then return V3.grad(x, y, w, h, c0, 1, c1, 1, dir, a, r, corners) end
-        return V3.sprite(image, sfmt("g3\0%g\0%g\0%g\0%d\0%d\0%s\0%s", w, h, r, c0, c1, dir, corners or ""),
-            x + w * 0.5, y + h * 0.5, w, h, a, 2, function(u, v)
-                return mix(c0, c1, sat(dir == "h" and u / w or v / h)), sat(0.5 - sdRound(u, v, w, h, r, corners) * 2)
-            end)
+        return V3.grad(x, y, w, h, c0, 1, c1, 1, dir, a, r, corners)
     end
     local key = sfmt("g\0%g\0%g\0%g\0%d\0%d\0%s\0%s", w, h, r, c0, c1, dir, corners or "")
     image(key, gradImage(w, h, r, c0, c1, dir, corners), x, y, a)
@@ -1161,17 +1246,17 @@ end
 local function icon(name, cx, cy, col, a)
     local m = Icons[name] or Icons.list
     if Draw.v3 then
-        return V3.sprite(image, "ic\0" .. name .. "\0" .. col, floor(cx - m.w * 0.5 + 0.5) + m.w * 0.5, floor(cy - m.h * 0.5 + 0.5) + m.h * 0.5,
-            m.w, m.h, a, 1, V3.mask(m.al, m.w, m.h, col))
+        m.src = m.src or V3.source("ic" .. name, m.al, m.w, m.h, 1)
+        return V3.sprite(image, m.src, col, floor(cx - m.w * 0.5 + 0.5) + m.w * 0.5, floor(cy - m.h * 0.5 + 0.5) + m.h * 0.5, a)
     end
     image("ic\0" .. name .. "\0" .. col, maskImage(m, col), floor(cx - m.w * 0.5 + 0.5), floor(cy - m.h * 0.5 + 0.5), a)
 end
 
--- 3D star: the same outline sampled through the sprite shear
+-- 3D star: the same outline as a sprite source
 function V3.star(x, y, radius, rot, id, a)
     local size = ceil(radius * 2) + 2
     local c, pts = size * 0.5, nil
-    V3.sprite(image, sfmt("st3\0%g\0%d", radius, id), x, y, size, size, a, 1.5, function(u, v)
+    V3.sprite(image, V3.shape(sfmt("st%g,%d", radius, id), size, size, 2, function(u, v)
         if not pts then
             pts = {}
             for i = 0, 9 do
@@ -1182,7 +1267,7 @@ function V3.star(x, y, radius, rot, id, a)
         end
         local n = 0
         for s = 0, 3 do
-            local px, py = u + (s % 2 - 0.5) * 0.33, v + (floor(s / 2) - 0.5) * 0.33
+            local px, py = u + (s % 2 - 0.5) * 0.25, v + (floor(s / 2) - 0.5) * 0.25
             local odd, j = false, 10
             for i = 1, 10 do
                 local xi, yi, xj, yj = pts[i][1], pts[i][2], pts[j][1], pts[j][2]
@@ -1191,10 +1276,9 @@ function V3.star(x, y, radius, rot, id, a)
             end
             if odd then n = n + 1 end
         end
-        return 0xFFFFFF, n / 4
-    end)
+        return n / 4
+    end), 0xFFFFFF, x, y, a)
 end
-
 -- five-pointed star (draw::Star), 4x4 supersampled
 local function starImage(radius, rot, fx, fy)
     return function()
